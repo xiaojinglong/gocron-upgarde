@@ -34,6 +34,14 @@ export default {
     return httpClient.postDownload(`/host/regenerate-program/${id}`, {platform, grace_minutes: minutes}, 'application/octet-stream')
   },
 
+  programs (id, callback) {
+    return httpClient.get(`/host/programs/${id}`, {}, callback)
+  },
+
+  downloadProgram (id, format) {
+    return httpClient.getDownload(`/host/program/${id}`, format === 'zip' ? 'application/zip' : 'application/octet-stream')
+  },
+
   endGrace (id, generation) {
     return httpClient.post(`/host/end-grace/${id}`, {generation})
   },

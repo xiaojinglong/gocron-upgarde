@@ -79,8 +79,10 @@ import '../../utils/httpClient'
 import DashboardTrend from './dashboardTrend.vue'
 
 const actionLabels = {
-  change_password: '修改密码', clear: '清空', create: '创建', delete: '删除', disable: '停用', enable: '启用',
-  prune: '清理', reset_password: '重置密码', run: '手动运行', save: '保存', stop: '停止', update: '更新'
+  change_password: '修改密码', clear: '清空', create: '创建', create_bundle: '生成节点安装包', create_standalone: '生成节点程序',
+  delete: '删除', disable: '停用', download_program: '再次下载节点程序', enable: '启用', end_grace: '结束节点过渡期',
+  prune: '清理', regenerate_program: '重新生成节点程序', replace_standalone: '替换节点程序', reset_password: '重置密码',
+  rotate_key: '轮换节点密钥', run: '手动运行', save: '保存', stop: '停止', update: '更新'
 }
 const resourceLabels = {
   user: '用户', task: '任务', task_log: '任务日志', host: '主机', mail: '邮件设置',

@@ -64,9 +64,10 @@ func TestDockerNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldDB, oldSetting := models.Db, app.Setting
-	models.Db, app.Setting = db, cfg
+	oldConf := app.ConfDir
+	models.Db, app.Setting, app.ConfDir = db, cfg, "/app/conf"
 	t.Cleanup(func() {
-		models.Db, app.Setting = oldDB, oldSetting
+		models.Db, app.Setting, app.ConfDir = oldDB, oldSetting, oldConf
 		db.Close()
 	})
 	server := macaron.New()
@@ -76,6 +77,8 @@ func TestDockerNode(t *testing.T) {
 	server.Post("/replace-standalone/:id", ReplaceStandalone)
 	server.Post("/regenerate-program/:id", RegenerateProgram)
 	server.Post("/end-grace/:id", EndGrace)
+	server.Get("/programs/:id", NodePrograms)
+	server.Get("/program/:id", DownloadNodeProgram)
 	post := func(path string, form url.Values, contentType string) []byte {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
@@ -114,6 +117,11 @@ func TestDockerNode(t *testing.T) {
 			t.Fatalf("invalid %s program or host: %v", platform, err)
 		}
 		t.Logf("%s standalone: %d bytes, host %d", platform, len(program), h.Id)
+		listed := programList(t, server, h)
+		if len(listed) != 1 || listed[0].Format != "standalone" || !listed[0].Current {
+			t.Fatalf("standalone program history missing: %+v", listed)
+		}
+		assertProgramDownload(t, server, listed[0].ID, program, binaryType)
 		if platform == native {
 			original = h
 			stop = startDockerNode(t, h, program, false)
@@ -121,6 +129,11 @@ func TestDockerNode(t *testing.T) {
 	}
 	archive := post("/create-bundle", create("127.0.0.3", "6491", native), "application/zip")
 	zipped := lookup("127.0.0.3")
+	listed := programList(t, server, zipped)
+	if len(listed) != 1 || listed[0].Format != "zip" || !listed[0].Current {
+		t.Fatalf("ZIP program history missing: %+v", listed)
+	}
+	assertProgramDownload(t, server, listed[0].ID, archive, "application/zip")
 	stopZip := startDockerNode(t, zipped, archive, true)
 	// Honor the full production authentication window. Never retry a dispatch.
 	time.Sleep(62 * time.Second)

@@ -15,14 +15,15 @@ GoCron 由 **调度器 `gocron`** 和 **执行节点 `gocron-node`** 组成。HT
 在一台 Linux AMD64 主机上运行一个调度器容器，连接已有的 MySQL 或 PostgreSQL。镜像自带管理页面和 Linux 节点编译器；不附带数据库，也没有默认管理员密码。
 
 ```sh
-docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:v1.5.2
+docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:v1.5.3
 ```
 
 打开 [本机安装页](http://127.0.0.1:5920/)，填写**从容器可达**的数据库地址，创建自己的管理员账号。远程安装请通过 SSH 转发访问，不要公开未初始化的后台。安装后访问 `/api/install/status`，确认 `data` 为 `true`。日常重启只需 `docker restart gocron`，保留配置和日志卷。
 
 - **[Docker 单机部署手册](docs/install-docker.md)**：数据库在宿主机或其他容器时如何连接、离线导入、首次登录、任务验证、日志、升级和回退。
-- [Release 压缩包或源码构建](docs/install-native.md)：不使用 Docker 或需要二次开发时使用。
-- [发行物及校验文件](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.2) · [单机容器验收记录](docs/docker-run-verification.md)。
+- [Linux AMD64 完整原生包](docs/install-native-full.md)：不使用 Docker，也不在服务器上安装 Go；解压后启动调度器，在后台离线生成节点程序。
+- [轻量压缩包或源码构建](docs/install-native.md)：不需要包内编译器或需要二次开发时使用。
+- [发行物及校验文件](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.3) · [单机容器验收记录](docs/docker-run-verification.md)。
 
 ### 接入 MySQL 5.7
 
@@ -50,7 +51,7 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 1. 从「任务节点 → 新增节点」填写调度器可访问的主机名或 IP、别名和端口（默认 `5921`）。填入的地址需要与节点 TLS 证书匹配。
 2. 选择单文件 Linux AMD64 或 ARM64，下载该节点专用程序。在目标机以低权限用户运行 `chmod 700 ./gocron-node` 和 `./gocron-node`，无需外置证书、配置或状态文件。也可选择兼容 ZIP。程序及包均包含节点身份，**不可公开共享，也不要装到另一台机器**。
 3. 配置防火墙仅接受调度器来源；待节点就绪后在后台测试连接，再选择该节点执行任务。
-4. 已有节点统一点击「重新生成节点程序」。普通节点保留原 ID 和任务绑定并转为单文件节点；已签发且无待续轮换时默认保留 60 分钟宽限，也可立即失效。首次签发不需要宽限，旧轮换未完成时须确认立即废止旧密钥与待轮换密钥。详见[节点签名与换钥说明](docs/node-request-signing.md)。
+4. 已有节点统一点击「重新生成节点程序」。普通节点保留原 ID 和任务绑定并转为单文件节点；已签发且无待续轮换时默认保留 60 分钟宽限，也可立即失效。首次签发不需要宽限，旧轮换未完成时须确认立即废止旧密钥与待轮换密钥。每次生成（含新增节点时下载）都会在「程序记录」中保留，可再次下载；操作审计和日志会记录生成、替换和下载动作。详见[节点签名与换钥说明](docs/node-request-signing.md)。
 
 ## 四、开发与验证
 

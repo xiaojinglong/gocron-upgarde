@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-xorm/xorm"
 	"github.com/ouqiang/gocron/internal/models"
 	"github.com/ouqiang/gocron/internal/routers/user"
 	"gopkg.in/macaron.v1"
@@ -82,8 +83,21 @@ func CreateStandalone(ctx *macaron.Context) {
 	}
 	var program []byte
 	defer func() { clear(program) }()
-	err = node.CreateWithPreparedNodeKey(secret, key, func(id int16) error {
+	var stored *models.HostProgram
+	var cleanup func()
+	completed := false
+	defer func() {
+		if !completed && cleanup != nil {
+			cleanup()
+		}
+	}()
+	err = node.CreateWithPreparedNodeKeyWithSession(secret, key, func(id int16, session *xorm.Session) error {
 		program, err = buildStandaloneProgram(requestCtx, builder, platform, id, node.Port, key, credentials)
+		if err != nil {
+			return err
+		}
+		stored, cleanup, err = storeNodeProgram(session, id, 0, "standalone", platform,
+			fmt.Sprintf("gocron-node-%d-%s", id, platform), program, secret)
 		if err != nil {
 			return err
 		}
@@ -93,6 +107,8 @@ func CreateStandalone(ctx *macaron.Context) {
 		standaloneFailure(ctx, err)
 		return
 	}
+	completed = true
+	logProgramSaved(stored)
 	ctx.Data[bundleCreatedKey] = int64(node.Id)
 	writeStandaloneDownload(ctx, node.Id, platform, program)
 }
@@ -144,14 +160,28 @@ func ReplaceStandalone(ctx *macaron.Context) {
 	requestCtx := ctx.Req.Request.Context()
 	var program []byte
 	defer func() { clear(program) }()
-	err = state.ReplaceNodeKeyWithGrace(requestCtx, secret, key, leafFingerprint(credentials.certPEM), immediate, func() error {
+	var stored *models.HostProgram
+	var cleanup func()
+	completed := false
+	defer func() {
+		if !completed && cleanup != nil {
+			cleanup()
+		}
+	}()
+	err = state.ReplaceNodeKeyWithGraceAndProgram(requestCtx, secret, key, leafFingerprint(credentials.certPEM), immediate, func() error {
 		program, err = buildStandaloneProgram(requestCtx, builder, platform, int16(id), port, key, credentials)
+		return err
+	}, func(session *xorm.Session, generation int64) error {
+		stored, cleanup, err = storeNodeProgram(session, int16(id), generation, "standalone", platform,
+			fmt.Sprintf("gocron-node-%d-%s", id, platform), program, secret)
 		return err
 	})
 	if err != nil {
 		standaloneFailure(ctx, err)
 		return
 	}
+	completed = true
+	logProgramSaved(stored)
 	writeStandaloneDownload(ctx, int16(id), platform, program)
 }
 
@@ -212,14 +242,28 @@ func RegenerateProgram(ctx *macaron.Context) {
 	requestCtx := ctx.Req.Request.Context()
 	var program []byte
 	defer func() { clear(program) }()
-	err = state.RegenerateProgramWithGrace(requestCtx, secret, key, leafFingerprint(credentials.certPEM), platform, immediate, func() error {
+	var stored *models.HostProgram
+	var cleanup func()
+	completed := false
+	defer func() {
+		if !completed && cleanup != nil {
+			cleanup()
+		}
+	}()
+	err = state.RegenerateProgramWithGraceAndProgram(requestCtx, secret, key, leafFingerprint(credentials.certPEM), platform, immediate, func() error {
 		program, err = buildStandaloneProgram(requestCtx, builder, platform, int16(id), port, key, credentials)
+		return err
+	}, func(session *xorm.Session, generation int64) error {
+		stored, cleanup, err = storeNodeProgram(session, int16(id), generation, "standalone", platform,
+			fmt.Sprintf("gocron-node-%d-%s", id, platform), program, secret)
 		return err
 	})
 	if err != nil {
 		standaloneFailure(ctx, err)
 		return
 	}
+	completed = true
+	logProgramSaved(stored)
 	writeStandaloneDownload(ctx, int16(id), platform, program)
 }
 

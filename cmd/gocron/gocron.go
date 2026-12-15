@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	AppVersion           = "1.5"
+	AppVersion           = "1.5.3"
 	BuildDate, GitCommit string
 )
 
@@ -154,6 +154,9 @@ func initModule() {
 	}
 	if err := new(models.Migration).EnsureStandaloneHostSchema(models.Db); err != nil {
 		logger.Fatalf("独立节点数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureHostProgramSchema(models.Db); err != nil {
+		logger.Fatalf("节点程序数据表升级失败: %s", err)
 	}
 
 	// 初始化定时任务

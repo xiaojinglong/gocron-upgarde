@@ -19,24 +19,24 @@
 
 ## 2. 启动调度器
 
-在 Docker 主机上执行下面这一条命令即可启动。这里固定使用 `v1.5.2`；本地没有镜像时 Docker 会自动拉取。
+在 Docker 主机上执行下面这一条命令即可启动。这里固定使用 `v1.5.3`；本地没有镜像时 Docker 会自动拉取。
 
 ```sh
-docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:v1.5.2
+docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:v1.5.3
 ```
 
 两个命名卷会自动创建：`gocron-conf` 保存安装配置和节点信任材料，`gocron-log` 保存运行日志。镜像运行用户为 UID 10001；如改用宿主机目录挂载，请确保该账号可写，且其他账号不能读取私钥。端口已占用时只换左侧宿主机端口，例如 `-p 127.0.0.1:15920:5920`。
 
 在 Docker 主机上打开 `http://127.0.0.1:5920/`。远程安装时，在**自己的电脑**执行 `ssh -L 5920:127.0.0.1:5920 user@server`，再打开该地址。默认仅绑定回环，避免未初始化的安装页被他人访问；需要团队访问时，请使用受访问控制的 HTTPS 反向代理。节点的双向 TLS 不代替后台 HTTPS。
 
-**离线安装：** 从 [同版发行页](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.2) 下载离线镜像和 `SHA256SUMS`，在二者所在目录执行：
+**离线安装：** 从 [同版发行页](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.3) 下载离线镜像和 `SHA256SUMS`，在二者所在目录执行：
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-docker load -i gocron-full-v1.5.2-linux-amd64.docker.tar.gz
+docker load -i gocron-full-v1.5.3-linux-amd64.docker.tar.gz
 ```
 
-确认镜像文件校验为 `OK` 后再导入。无需 `docker pull`；将上方启动命令最后的镜像名换成 `gocron-run:v1.5.2`，其他参数不变。
+确认镜像文件校验为 `OK` 后再导入。无需 `docker pull`；将上方启动命令最后的镜像名换成 `gocron-run:v1.5.3`，其他参数不变。
 
 ## 3. 首次安装并确认能运行任务
 

@@ -79,6 +79,9 @@ func Fatalf(format string, v ...interface{}) {
 }
 
 func write(level Level, v ...interface{}) {
+	if logger == nil {
+		return
+	}
 	defer logger.Flush()
 
 	content := ""
@@ -105,6 +108,9 @@ func write(level Level, v ...interface{}) {
 }
 
 func writef(level Level, format string, v ...interface{}) {
+	if logger == nil {
+		return
+	}
 	defer logger.Flush()
 
 	content := ""

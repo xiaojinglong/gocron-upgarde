@@ -21,6 +21,15 @@ func QueryID(ctx *macaron.Context) int64 { return ctx.QueryInt64("id") }
 
 func SelfID(ctx *macaron.Context) int64 { return int64(user.Uid(ctx)) }
 
+// DataID resolves a target identifier stored by a handler before the response
+// finishes, for downloads whose URL identifies an attachment rather than a host.
+func DataID(key string) ResourceID {
+	return func(ctx *macaron.Context) int64 {
+		id, _ := ctx.Data[key].(int64)
+		return id
+	}
+}
+
 // BoundID reads just the identifier from the form already decoded by the
 // route binder. It never reads or buffers the request body itself.
 func BoundID[T any](id func(T) int64) ResourceID {

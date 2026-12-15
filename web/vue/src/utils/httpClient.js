@@ -78,6 +78,26 @@ function failureCallback (error) {
   return false
 }
 
+async function interpretDownload (response, mediaType) {
+  const {data: blob, status, headers} = response
+  const type = blob?.type.split(';', 1)[0].trim()
+  if (status === 200 && type === mediaType && blob.size > 0) {
+    return {blob, disposition: headers['content-disposition']}
+  }
+  // The ordinary JSON envelope (including session errors) arrives as a Blob here.
+  if (type === 'application/json' && blob.size < 65536) {
+    const result = await blob.text().then(JSON.parse).catch(() => null)
+    if ([AUTH_ERROR_CODE, APP_NOT_INSTALL_CODE].includes(result?.code)) {
+      checkResponseCode(result.code, result.message)
+      return {redirected: true}
+    }
+    if (result?.code && typeof result.message === 'string' && result.message.trim()) {
+      return {error: result.message}
+    }
+  }
+  throw new Error('Unexpected download response')
+}
+
 export default {
   get (uri, params, next) {
     const promise = axios.get(uri, {params})
@@ -120,22 +140,15 @@ export default {
       timeout: 180000,
       validateStatus: () => true
     })
-    const {data: blob, status, headers} = response
-    const type = blob?.type.split(';', 1)[0].trim()
-    if (status === 200 && type === mediaType && blob.size > 0) {
-      return {blob, disposition: headers['content-disposition']}
-    }
-    // The ordinary JSON envelope (including session errors) arrives as a Blob here.
-    if (type === 'application/json' && blob.size < 65536) {
-      const result = await blob.text().then(JSON.parse).catch(() => null)
-      if ([AUTH_ERROR_CODE, APP_NOT_INSTALL_CODE].includes(result?.code)) {
-        checkResponseCode(result.code, result.message)
-        return {redirected: true}
-      }
-      if (result?.code && typeof result.message === 'string' && result.message.trim()) {
-        return {error: result.message}
-      }
-    }
-    throw new Error('Unexpected download response')
+    return interpretDownload(response, mediaType)
+  },
+
+  async getDownload (uri, mediaType) {
+    const response = await axios.get(uri, {
+      responseType: 'blob',
+      timeout: 180000,
+      validateStatus: () => true
+    })
+    return interpretDownload(response, mediaType)
   }
 }

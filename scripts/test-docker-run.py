@@ -195,8 +195,9 @@ def run(stack, image, mode):
         confirm_admin_password=admin, admin_email='fixture@localhost.test'))
     check_install(app, sql)
     where = "table_schema='public'" if pg else "table_schema='fixture' AND table_collation LIKE 'utf8mb4%'"
-    require(sql('SELECT COUNT(*) FROM information_schema.tables WHERE ' + where + ';') == '9',
-            'Expected nine installed tables with correct charset')
+    require(sql('SELECT COUNT(*) FROM information_schema.tables WHERE ' + where + ';') == '10' and
+            sql("SELECT COUNT(*) FROM information_schema.tables WHERE " + where + " AND table_name='dr_host_program';") == '1',
+            'Expected ten installed tables including node program history with correct charset')
     original = snapshot(app, uid)
     auth = re.search(rb'(?m)^auth_secret\s*=\s*(\S+)', original['app.ini'])
     require(auth and len(auth[1]) >= 16, 'Missing persistent auth secret')
@@ -206,7 +207,7 @@ def run(stack, image, mode):
         forbidden.append(original[key].splitlines()[1])
     for cert in CERTS:
         require(b'BEGIN CERTIFICATE' in original[cert], 'Expected PEM certificate: ' + cert)
-    print('Vue, NOTICE, API install, admin, CAPTCHA, private credentials and 9',
+    print('Vue, NOTICE, API install, admin, CAPTCHA, private credentials and 10',
           'PostgreSQL' if pg else 'utf8mb4', 'tables verified', flush=True)
 
     # No login or authentication changes: insert a job only in this disposable DB.

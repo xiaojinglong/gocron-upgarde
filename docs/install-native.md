@@ -1,6 +1,6 @@
 # GoCron：Release 与源码安装
 
-本说明对应当前重构版，不是上游旧版本的二进制包。以下以 Linux AMD64 为例。调度器自带前端，不需要独立 Web 服务器；只跑 HTTP 任务时无需执行节点。Release 包不含数据库、预设账号、TLS 私钥、节点身份或在线编译工具链。
+本说明对应当前重构版，以下以 Linux AMD64 为例。调度器自带前端，数据库需另行准备；只跑 HTTP 任务时无需执行节点。**需要解压后直接在后台生成节点程序时，请使用[完整原生包安装指南](install-native-full.md)**。下面的 v1.5.3 轻量包不含节点编译工具链，不要将两个包混用。
 
 ## 1. 准备数据库
 
@@ -14,11 +14,11 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 ## 2A. Release 压缩包
 
-从本项目维护者发布的同一批产物获取 `gocron-v1.5.2-linux-amd64.tar.gz` 及 `SHA256SUMS`，需要 Shell 时再取 `gocron-node-v1.5.2-linux-amd64.tar.gz`。不是上游仓库的同名包。解压前先用可信渠道发布的校验值核对下载文件。将运行目录交给专用非 root 账户，以下操作用该账户执行。
+从本项目维护者发布的同一批产物获取 `gocron-v1.5.3-linux-amd64.tar.gz` 及 `SHA256SUMS`，需要 Shell 时再取 `gocron-node-v1.5.3-linux-amd64.tar.gz`。不是上游仓库的同名包。解压前先用可信渠道发布的校验值核对下载文件。将运行目录交给专用非 root 账户，以下操作用该账户执行。
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf gocron-v1.5.2-linux-amd64.tar.gz
+tar -xzf gocron-v1.5.3-linux-amd64.tar.gz
 cd gocron-linux-amd64
 ./gocron --version
 ./gocron web --host 127.0.0.1 -p 5920
@@ -49,6 +49,7 @@ cd bin
 3. 访问 `/api/install/status`，确认 JSON 的 `code` 为 0、`data` 为 true。使用刚创建的管理员账号、密码与六位验证码登录，进入仪表盘。
 4. 创建 HTTP GET 主任务，测试地址 `http://127.0.0.1:5920/api/install/status`，周期 `0 */5 * * * *`。先手动运行一次，查看日志是否成功并包含 `data:true` 对应的 JSON；启用后确认定时触发，再停用测试任务。若调整了 Web 端口，测试 URL 也要一起调整。
 5. 重启时在原运行目录使用相同启动命令，保留原配置和数据库。调度器启动时会等待数据库，若重复出现安装页，先检查配置位置、权限和数据库连接，不要删库。查看 `log/cron.log` 诊断启动或调度故障。建议由系统服务管理进程生命周期，确保工作目录、账号与数据目录固定。
+6. 生成的节点程序会加密保存在 `conf/node-programs/`（元数据在数据库 `host_program` 表），可在「任务节点 → 程序记录」再次下载。备份配置时要连同该目录和 `app.ini` 中的 `auth_secret` 一起保存；缺失或更换 `auth_secret` 会导致已保存程序无法解密。可用绝对路径环境变量 `GOCRON_NODE_PROGRAM_DIR` 覆盖默认目录并做好权限控制。
 
 ## 4. 可选：通用节点（Shell）
 

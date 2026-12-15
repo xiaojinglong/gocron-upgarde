@@ -69,7 +69,16 @@ func (host *Host) Update(id int, data CommonMap) (int64, error) {
 
 // 删除
 func (host *Host) Delete(id int) (int64, error) {
-	return Db.Id(id).Delete(new(Host))
+	var affected int64
+	_, err := Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+		if _, err := session.Where("host_id = ?", id).Delete(new(HostProgram)); err != nil {
+			return nil, err
+		}
+		n, err := session.Id(id).Delete(new(Host))
+		affected = n
+		return nil, err
+	})
+	return affected, err
 }
 
 func (host *Host) Find(id int) error {

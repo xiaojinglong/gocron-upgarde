@@ -52,6 +52,21 @@ func (host *Host) CreateWithNodeKey(appSecret string) (string, error) {
 // beforeCommit completes packaging with the assigned ID; its error rolls back
 // the node and encrypted key together. It must not write the HTTP response.
 func (host *Host) CreateWithPreparedNodeKey(appSecret string, key [nodeKeySize]byte, beforeCommit func(int16) error) error {
+	return host.createWithPreparedNodeKey(appSecret, key, func(id int16, _ *xorm.Session) error {
+		if beforeCommit == nil {
+			return nil
+		}
+		return beforeCommit(id)
+	})
+}
+
+// CreateWithPreparedNodeKeyWithSession is the transactional form used when a
+// generated attachment must be recorded in the same commit as the node.
+func (host *Host) CreateWithPreparedNodeKeyWithSession(appSecret string, key [nodeKeySize]byte, beforeCommit func(int16, *xorm.Session) error) error {
+	return host.createWithPreparedNodeKey(appSecret, key, beforeCommit)
+}
+
+func (host *Host) createWithPreparedNodeKey(appSecret string, key [nodeKeySize]byte, beforeCommit func(int16, *xorm.Session) error) error {
 	defer clear(key[:])
 	aead, err := nodeKeyAEAD(appSecret)
 	if err != nil {
@@ -67,7 +82,7 @@ func (host *Host) CreateWithPreparedNodeKey(appSecret string, key [nodeKeySize]b
 			return nil, err
 		}
 		if beforeCommit != nil {
-			return nil, beforeCommit(newHost.Id)
+			return nil, beforeCommit(newHost.Id, session)
 		}
 		return nil, nil
 	})

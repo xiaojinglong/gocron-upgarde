@@ -1,6 +1,6 @@
 GO111MODULE=on
 GOEXE := $(shell go env GOEXE)
-VERSION ?= v1.5
+VERSION ?= v1.5.3
 
 .PHONY: build
 build: gocron node

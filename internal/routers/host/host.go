@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -281,6 +283,11 @@ func Remove(ctx *macaron.Context) string {
 	_, err = hostModel.Delete(id)
 	if err != nil {
 		return json.CommonFailure("操作失败", err)
+	}
+	if root := nodeProgramRoot(); root != "" {
+		if err := os.RemoveAll(filepath.Join(root, strconv.Itoa(id))); err != nil {
+			logger.Warnf("删除节点程序文件失败#节点ID-%d", id)
+		}
 	}
 
 	grpcpool.Pool.ReleaseEndpoint(hostModel.Name, hostModel.Port)

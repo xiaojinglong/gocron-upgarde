@@ -86,10 +86,10 @@ func TestStandaloneDownloadLifecycle(t *testing.T) {
 	models.Db, app.Setting = engine, standaloneTLSFixture(t)
 	t.Cleanup(func() {
 		models.Db, app.Setting = oldDB, oldSetting
-		engine.DropTables(&models.Host{})
+		engine.DropTables(&models.HostProgram{}, &models.Host{})
 		engine.Close()
 	})
-	if err := engine.Sync2(&models.Host{}); err != nil {
+	if err := engine.Sync2(&models.Host{}, &models.HostProgram{}); err != nil {
 		t.Fatal(err)
 	}
 	platform := "linux-" + runtime.GOARCH
@@ -121,6 +121,8 @@ cat
 	server.Post("/replace-standalone/:id", ReplaceStandalone)
 	server.Post("/end-grace/:id", EndGrace)
 	server.Post("/rotate/:id", RotateKey)
+	server.Get("/programs/:id", NodePrograms)
+	server.Get("/program/:id", DownloadNodeProgram)
 	request := func(path string, form url.Values) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -159,7 +161,18 @@ cat
 		}
 		return payload.ID, payload.Key, payload.Cert
 	}
-	id, first, firstCert := decodeDownload(request("/create-standalone", createForm))
+	createResponse := request("/create-standalone", createForm)
+	createBody := append([]byte(nil), createResponse.Body.Bytes()...)
+	id, first, firstCert := decodeDownload(createResponse)
+	var createdNode models.Host
+	if err := createdNode.Find(id); err != nil {
+		t.Fatal(err)
+	}
+	listed := programList(t, server, createdNode)
+	if len(listed) != 1 || !listed[0].Current || listed[0].Format != "standalone" {
+		t.Fatalf("unexpected initial program history: %+v", listed)
+	}
+	assertProgramDownload(t, server, listed[0].ID, createBody, "application/octet-stream")
 	assertActive := func(want string) {
 		t.Helper()
 		node, raw, err := models.LookupHostNodeTarget(id, app.Setting.NodeKeyStorageSecret)
@@ -182,11 +195,23 @@ cat
 	assertBuildFailure(request(replacePath, nil))
 	assertActive(first)
 	t.Setenv("GOCRON_NODE_BUNDLE_BUILDER", good)
-	replacedID, next, nextCert := decodeDownload(request(replacePath, nil))
+	replaceResponse := request(replacePath, nil)
+	replaceBody := append([]byte(nil), replaceResponse.Body.Bytes()...)
+	replacedID, next, nextCert := decodeDownload(replaceResponse)
 	if replacedID != id || next == first || nextCert == firstCert {
 		t.Fatal("replacement did not preserve ID and refresh both credentials")
 	}
 	assertActive(next)
+	var replacedNode models.Host
+	if err := replacedNode.Find(id); err != nil {
+		t.Fatal(err)
+	}
+	listed = programList(t, server, replacedNode)
+	if len(listed) != 2 || !listed[0].Current || listed[1].Current {
+		t.Fatalf("unexpected replacement program history: %+v", listed)
+	}
+	assertProgramDownload(t, server, listed[0].ID, replaceBody, "application/octet-stream")
+	assertProgramDownload(t, server, listed[1].ID, createBody, "application/octet-stream")
 	var snapshot models.Host
 	if err := snapshot.Find(id); err != nil || snapshot.GraceUntil < time.Now().Unix()+3550 || snapshot.GraceUntil > time.Now().Unix()+3600 {
 		t.Fatalf("missing default hour grace: %v", err)
@@ -220,6 +245,7 @@ cat
 
 func standaloneTLSFixture(t *testing.T) *setting.Setting {
 	t.Helper()
+	t.Setenv("GOCRON_NODE_PROGRAM_DIR", t.TempDir())
 	dir := t.TempDir()
 	write := func(name, typ string, der []byte) string {
 		t.Helper()

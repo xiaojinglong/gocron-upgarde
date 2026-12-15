@@ -19,7 +19,26 @@ import (
 	"github.com/ouqiang/gocron/internal/modules/rpc/auth"
 )
 
-const sourceRoot = "/opt/gocron-node-src"
+type runtimePaths struct {
+	goRoot, source, mod, cache string
+}
+
+func resolveRuntime(root string, native bool) (runtimePaths, error) {
+	if !native {
+		return runtimePaths{goRoot: "/usr/local/go", source: "/opt/gocron-node-src", mod: "/opt/gocron-go-mod", cache: "/opt/gocron-go-cache"}, nil
+	}
+	if !filepath.IsAbs(root) {
+		return runtimePaths{}, errors.New("GOCRON_NATIVE_RUNTIME must be an absolute path")
+	}
+	paths := runtimePaths{goRoot: filepath.Join(root, "go"), source: filepath.Join(root, "src"), mod: filepath.Join(root, "mod"), cache: filepath.Join(root, "cache")}
+	for _, dir := range []string{paths.goRoot, paths.source, paths.mod, paths.cache} {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			return runtimePaths{}, fmt.Errorf("GOCRON_NATIVE_RUNTIME requires a %s directory", filepath.Base(dir))
+		}
+	}
+	return paths, nil
+}
 
 func main() {
 	if len(os.Args) != 2 {
@@ -59,6 +78,11 @@ func build(platform string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
+	root, native := os.LookupEnv("GOCRON_NATIVE_RUNTIME")
+	paths, err := resolveRuntime(root, native)
+	if err != nil {
+		return err
+	}
 	work, err := os.MkdirTemp(buildTempDir(), "gocron-build-")
 	if err != nil {
 		return errors.New("cannot create restricted build directory")
@@ -73,21 +97,25 @@ func build(platform string, input io.Reader, output io.Writer) error {
 		return errors.New("cannot prepare bootstrap source")
 	}
 	overlay := filepath.Join(work, "overlay.json")
-	manifest, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(sourceRoot, "cmd/node/compiled_key.go"): generated}})
+	manifest, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(paths.source, "cmd/node/compiled_key.go"): generated}})
 	if err != nil || os.WriteFile(overlay, manifest, 0600) != nil {
 		return errors.New("cannot prepare build overlay")
 	}
 	cache := filepath.Join(work, "cache")
-	if err := seedCache("/opt/gocron-go-cache", cache); err != nil {
+	if err := seedCache(paths.cache, cache); err != nil {
 		return errors.New("cannot prepare private Go cache")
 	}
 	binary := filepath.Join(work, "gocron-node")
 	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/local/go/bin/go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-overlay", overlay, "-o", binary, "./cmd/node")
-	cmd.Dir = sourceRoot
-	cmd.Env = []string{"PATH=/usr/local/go/bin:/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work, "GOCACHE=" + cache,
-		"GOMODCACHE=/opt/gocron-go-mod", "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOOS=linux", "GOARCH=" + arch, "CGO_ENABLED=0"}
+	goBin := filepath.Join(paths.goRoot, "bin")
+	cmd := exec.CommandContext(ctx, filepath.Join(goBin, "go"), "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-overlay", overlay, "-o", binary, "./cmd/node")
+	cmd.Dir = paths.source
+	cmd.Env = []string{"PATH=" + goBin + ":/usr/bin:/bin", "HOME=" + work, "TMPDIR=" + work, "GOCACHE=" + cache,
+		"GOMODCACHE=" + paths.mod, "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOOS=linux", "GOARCH=" + arch, "CGO_ENABLED=0"}
+	if native {
+		cmd.Env = append(cmd.Env, "GOROOT="+paths.goRoot)
+	}
 	if err := cmd.Run(); err != nil {
 		return errors.New("node compilation failed")
 	}

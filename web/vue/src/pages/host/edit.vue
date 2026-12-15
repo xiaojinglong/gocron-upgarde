@@ -153,6 +153,7 @@ export default {
         const result = await (zip ? hostService.createBundle(this.form, platform) : hostService.createStandalone(this.form, platform))
         if (result.blob) {
           downloadNode(result, platform, zip)
+          this.$message.success('节点程序已保存并下载，可在「程序记录」中再次下载。')
           this.$router.push('/host')
         } else if (!result.redirected) {
           this.downloadError = result.error

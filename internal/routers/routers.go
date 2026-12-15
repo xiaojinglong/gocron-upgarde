@@ -104,6 +104,8 @@ func Register(m *macaron.Macaron) {
 
 	// 主机
 	m.Group("/host", func() {
+		m.Get("/programs/:id", host.NodePrograms)
+		m.Get("/program/:id", audit.Attachment("download_program", "host", audit.DataID("host_program_host_id")), host.DownloadNodeProgram)
 		m.Get("/:id", host.Detail)
 		m.Post("/store", audit.Record("save", "host", audit.BoundID(func(f host.HostForm) int64 { return int64(f.Id) })), binding.Bind(host.HostForm{}), host.Store)
 		m.Post("/create-bundle", audit.Attachment("create_bundle", "host", host.CreatedBundleID), host.CreateBundle)

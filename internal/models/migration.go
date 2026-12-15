@@ -28,7 +28,7 @@ func (m *Migration) Install(_ string) error {
 // InstallWithEngine completes a fresh or interrupted installation. It does not
 // publish the engine as the active database or overwrite configured settings.
 func (m *Migration) InstallWithEngine(engine *xorm.Engine) error {
-	if err := engine.Sync2(&User{}, &Task{}, &Host{}, &Setting{}, &LoginLog{}, &TaskHost{}, &NotificationOutbox{}, &OperationAudit{}); err != nil {
+	if err := engine.Sync2(&User{}, &Task{}, &Host{}, &Setting{}, &LoginLog{}, &TaskHost{}, &NotificationOutbox{}, &OperationAudit{}, &HostProgram{}); err != nil {
 		return err
 	}
 	// Sync2 drops indexes not declared on the bean. The task log has an

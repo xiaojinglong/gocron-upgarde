@@ -43,10 +43,10 @@ func TestRegenerateProgramLifecycle(t *testing.T) {
 	models.Db, app.Setting = engine, standaloneTLSFixture(t)
 	t.Cleanup(func() {
 		models.Db, app.Setting = oldDB, oldSetting
-		engine.DropTables(&models.Host{})
+		engine.DropTables(&models.HostProgram{}, &models.Host{})
 		engine.Close()
 	})
-	if err := engine.Sync2(&models.Host{}); err != nil {
+	if err := engine.Sync2(&models.Host{}, &models.HostProgram{}); err != nil {
 		t.Fatal(err)
 	}
 	platform := "linux-" + runtime.GOARCH

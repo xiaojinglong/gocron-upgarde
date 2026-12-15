@@ -18,7 +18,7 @@ COPY docs/licenses/go/ ./docs/licenses/go/
 COPY internal/ ./internal/
 COPY web/public/ ./web/public/
 COPY --from=frontend /src/web/vue/dist/ ./web/public/
-ARG APP_VERSION=1.5.1
+ARG APP_VERSION=1.5.3
 RUN go generate ./cmd/gocron && \
     go build -mod=readonly -trimpath -ldflags "-X main.AppVersion=${APP_VERSION}" -o /out/gocron ./cmd/gocron && \
     go build -mod=readonly -trimpath -o /out/gocron-node ./cmd/node && \

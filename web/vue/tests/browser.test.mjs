@@ -209,6 +209,55 @@ test('regenerating a node program replaces online rotation and downloads an exec
   assert.equal(requests.some(req => req.url().includes('/rotate-key/')), false)
 })
 
+test('saved node programs can be downloaded again from the node history', async t => {
+  const {page} = await open(t)
+  const binary = Buffer.from('7f454c46', 'hex')
+  const programs = [
+    {id: 51, host_id: 7, generation: 1, format: 'standalone', platform: 'linux-amd64',
+      filename: 'gocron-node-7-linux-amd64', size: binary.length, sha256: 'a'.repeat(64), created: date, current: true},
+    {id: 50, host_id: 7, generation: 0, format: 'zip', platform: 'linux-arm64',
+      filename: 'gocron-node-7-linux-arm64.zip', size: 4096, sha256: 'b'.repeat(64), created: date, current: false}
+  ]
+  await page.route(url => url.pathname === '/api/host/programs/7', route => route.fulfill({json: {code: 0, data: programs}}))
+  await page.route('**/api/host/program/51', route => route.fulfill({
+    contentType: 'application/octet-stream',
+    headers: {'content-disposition': 'attachment; filename="gocron-node-7-linux-amd64"'},
+    body: binary
+  }))
+  await login(page, '/host')
+  await page.getByRole('row').filter({hasText: 'fixture-node'}).getByRole('button', {name: '程序记录', exact: true}).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('单文件程序', {exact: true}).waitFor()
+  await dialog.getByText('ZIP 安装包', {exact: true}).waitFor()
+  await dialog.getByText('当前', {exact: true}).waitFor()
+  await dialog.getByText('历史', {exact: true}).waitFor()
+  const request = page.waitForRequest('**/api/host/program/51')
+  const download = page.waitForEvent('download')
+  await dialog.getByRole('row').filter({hasText: '单文件程序'}).getByRole('button', {name: '再次下载', exact: true}).click()
+  const sent = await request
+  assert.equal(sent.method(), 'GET')
+  assert.equal(sent.headers()['auth-token'], 'fixture-token')
+  const downloaded = await download
+  assert.equal(downloaded.suggestedFilename(), 'gocron-node-7-linux-amd64')
+  assert.deepEqual(await readFile(await downloaded.path()), binary)
+  await page.getByText('已下载保存的节点程序', {exact: true}).waitFor()
+})
+
+test('operation audit labels node program actions in Chinese', async t => {
+  const {page} = await open(t)
+  const original = fixture['/api/system/operation-log']
+  fixture['/api/system/operation-log'] = {data: [
+    {id: 3, actor: 'admin', actor_id: 1, action: 'create_standalone', resource: 'host', resource_id: 7, created: date, outcome: 'success'},
+    {id: 2, actor: 'admin', actor_id: 1, action: 'regenerate_program', resource: 'host', resource_id: 7, created: date, outcome: 'success'},
+    {id: 1, actor: 'admin', actor_id: 1, action: 'download_program', resource: 'host', resource_id: 7, created: date, outcome: 'success'}
+  ], next_before_id: 0}
+  t.after(() => { fixture['/api/system/operation-log'] = original })
+  await login(page, '/dashboard')
+  await page.getByText('生成节点程序', {exact: true}).waitFor()
+  await page.getByText('重新生成节点程序', {exact: true}).waitFor()
+  await page.getByText('再次下载节点程序', {exact: true}).waitFor()
+})
+
 async function fillNewNode(page) {
   await login(page, '/host')
   await page.getByRole('button', {name: '新增', exact: true}).click()

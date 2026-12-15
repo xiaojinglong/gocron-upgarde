@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-xorm/xorm"
 	"github.com/ouqiang/gocron/internal/models"
 	"github.com/ouqiang/gocron/internal/modules/utils"
 	"github.com/ouqiang/gocron/internal/routers/base"
@@ -102,6 +103,14 @@ func CreateBundle(ctx *macaron.Context) {
 	}
 	var archive []byte
 	defer func() { clear(archive) }()
+	var stored *models.HostProgram
+	var cleanup func()
+	completed := false
+	defer func() {
+		if !completed && cleanup != nil {
+			cleanup()
+		}
+	}()
 	// Do not hold the scheduler's mutation lock during compilation. Repeat the
 	// uniqueness check inside it because another request may have created the node.
 	base.ScheduleMutation.Lock()
@@ -109,11 +118,16 @@ func CreateBundle(ctx *macaron.Context) {
 		base.ScheduleMutation.Unlock()
 		return
 	}
-	err = node.CreateWithPreparedNodeKey(secret, key, func(id int16) error {
+	err = node.CreateWithPreparedNodeKeyWithSession(secret, key, func(id int16, session *xorm.Session) error {
 		if err := requestCtx.Err(); err != nil {
 			return err
 		}
 		archive, err = makeBundleZIP(id, node.Port, node.Name, executable, credentials)
+		if err != nil {
+			return err
+		}
+		stored, cleanup, err = storeNodeProgram(session, id, 0, "zip", platform,
+			fmt.Sprintf("gocron-node-%d-%s.zip", id, platform), archive, secret)
 		if err != nil {
 			return err
 		}
@@ -124,6 +138,8 @@ func CreateBundle(ctx *macaron.Context) {
 		bundleFailure(ctx, http.StatusInternalServerError, "节点或安装包创建失败")
 		return
 	}
+	completed = true
+	logProgramSaved(stored)
 	ctx.Data[bundleCreatedKey] = int64(node.Id)
 	name := fmt.Sprintf("gocron-node-%d-%s.zip", node.Id, platform)
 	ctx.Resp.Header().Set("Content-Type", "application/zip")

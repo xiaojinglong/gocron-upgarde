@@ -67,12 +67,13 @@
           prop="remark"
           label="备注">
         </el-table-column>
-        <el-table-column label="操作" width="420" v-if="isAdmin">
+        <el-table-column label="操作" width="520" v-if="isAdmin">
           <template #default="scope">
             <el-row class="host-actions">
               <el-button type="primary" @click="toEdit(scope.row)">编辑</el-button>
               <el-button type="info" @click="ping(scope.row)">测试连接</el-button>
               <el-button type="warning" :disabled="actionBusy" @click="scope.row.standalone_platform ? openStandalone(scope.row) : openRegenerate(scope.row)">重新生成节点程序</el-button>
+              <el-button type="info" :disabled="actionBusy" @click="openPrograms(scope.row)">程序记录</el-button>
               <el-button type="danger" :disabled="standalone?.node.id === scope.row.id" @click="remove(scope.row)">删除</el-button>
             </el-row>
             <div v-if="inGrace(scope.row)" class="grace-status">
@@ -86,6 +87,7 @@
         @dismiss="dismissStandalone" @confirm="submitStandalone" />
       <regenerate-dialog v-if="isAdmin && regenerate" :node="regenerate" :busy="submitting"
         @dismiss="dismissRegenerate" @confirm="submitRegenerate" />
+      <programs-dialog v-if="isAdmin && programsNode" :node="programsNode" @dismiss="programsNode = null" />
     </el-main>
   </el-container>
 </template>
@@ -96,9 +98,10 @@ import listSearch from '../../utils/listSearch'
 import { downloadNode, linuxPlatforms } from '../../utils/nodeDownload'
 import StandaloneDialog from './standaloneDialog.vue'
 import RegenerateDialog from './regenerateDialog.vue'
+import ProgramsDialog from './programsDialog.vue'
 export default {
   name: 'host-list',
-  components: {StandaloneDialog, RegenerateDialog},
+  components: {StandaloneDialog, RegenerateDialog, ProgramsDialog},
   mixins: [listSearch({id: String, name: String})],
   data () {
     return {
@@ -106,6 +109,7 @@ export default {
       hostTotal: 0,
       standalone: null,
       regenerate: null,
+      programsNode: null,
       submitting: false,
       serverNow: 0,
       graceTimer: null,
@@ -121,7 +125,7 @@ export default {
   },
   computed: {
     isAdmin () { return Boolean(this.$store.getters.user.isAdmin) },
-    actionBusy () { return Boolean(this.standalone || this.regenerate) }
+    actionBusy () { return Boolean(this.standalone || this.regenerate || this.programsNode) }
   },
   beforeUnmount () {
     this.listVersion++
@@ -175,6 +179,10 @@ export default {
       if (!this.isAdmin || this.actionBusy || !node || node.standalone_platform) return
       this.regenerate = node
     },
+    openPrograms (node) {
+      if (!this.isAdmin || this.actionBusy || !node) return
+      this.programsNode = node
+    },
     dismissRegenerate () {
       if (!this.submitting) this.regenerate = null
     },
@@ -191,7 +199,7 @@ export default {
         const result = await hostService.regenerateProgram(node.id, platform, minutes)
         if (result.blob) {
           downloadNode(result, platform)
-          this.$message.success('请使用下载的新程序替换旧节点并重新启动。')
+          this.$message.success('请使用下载的新程序替换旧节点并重新启动；之后可在「程序记录」再次下载。')
         } else if (!result.redirected) {
           this.$message.error(result.error)
         }
@@ -225,7 +233,7 @@ export default {
         const result = await hostService.replaceStandalone(node.id, reissue ? '0' : minutes)
         if (result.blob) {
           downloadNode(result, node.standalone_platform)
-          this.$message.success('请使用下载的可执行文件替换旧程序并重新启动节点。')
+          this.$message.success('请使用下载的可执行文件替换旧程序并重新启动节点；之后可在「程序记录」再次下载。')
         } else if (!result.redirected) {
           this.$message.error(result.error)
         }

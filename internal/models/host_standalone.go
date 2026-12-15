@@ -94,25 +94,33 @@ func (r *RegeneratableHost) Endpoint() (string, int) {
 }
 
 func (r *RegeneratableHost) RegenerateProgramWithGrace(ctx context.Context, secret string, key [nodeKeySize]byte, fingerprint, platform string, immediate bool, build func() error) error {
+	return r.RegenerateProgramWithGraceAndProgram(ctx, secret, key, fingerprint, platform, immediate, build, nil)
+}
+
+func (r *RegeneratableHost) RegenerateProgramWithGraceAndProgram(ctx context.Context, secret string, key [nodeKeySize]byte, fingerprint, platform string, immediate bool, build func() error, save func(*xorm.Session, int64) error) error {
 	if r.host.StandalonePlatform != "" {
 		return ErrProgramAlreadyStandalone
 	}
 	if r.host.PendingNodeKeyCiphertext != "" && !immediate {
 		return ErrHostNodeKeyRotationConflict
 	}
-	return replaceStandaloneProgram(ctx, r.host, secret, key, fingerprint, platform, immediate, build)
+	return replaceStandaloneProgram(ctx, r.host, secret, key, fingerprint, platform, immediate, build, save)
 }
 
 // ReplaceNodeKeyWithGrace builds outside a transaction. Start the hour only
 // once packaging succeeds. Immediate reissuance discards both prior identities.
 func (s *StandaloneHost) ReplaceNodeKeyWithGrace(ctx context.Context, secret string, key [nodeKeySize]byte, fingerprint string, immediate bool, build func() error) error {
+	return s.ReplaceNodeKeyWithGraceAndProgram(ctx, secret, key, fingerprint, immediate, build, nil)
+}
+
+func (s *StandaloneHost) ReplaceNodeKeyWithGraceAndProgram(ctx context.Context, secret string, key [nodeKeySize]byte, fingerprint string, immediate bool, build func() error, save func(*xorm.Session, int64) error) error {
 	if !immediate && s.host.GraceUntil > time.Now().Unix() {
 		return ErrStandaloneGraceActive
 	}
-	return replaceStandaloneProgram(ctx, s.host, secret, key, fingerprint, s.host.StandalonePlatform, immediate, build)
+	return replaceStandaloneProgram(ctx, s.host, secret, key, fingerprint, s.host.StandalonePlatform, immediate, build, save)
 }
 
-func replaceStandaloneProgram(ctx context.Context, h Host, secret string, key [nodeKeySize]byte, fingerprint, platform string, immediate bool, build func() error) error {
+func replaceStandaloneProgram(ctx context.Context, h Host, secret string, key [nodeKeySize]byte, fingerprint, platform string, immediate bool, build func() error, save func(*xorm.Session, int64) error) error {
 	defer clear(key[:])
 	if !immediate && h.GraceUntil > time.Now().Unix() {
 		return ErrStandaloneGraceActive
@@ -153,12 +161,24 @@ func replaceStandaloneProgram(ctx context.Context, h Host, secret string, key [n
 		changes[previousNodeCertColumn] = h.NodeCertFingerprint
 		changes[graceUntilColumn] = time.Now().Add(time.Hour).Unix()
 	}
-	return expectNodeKeyTransition(Db.Table(&Host{}).ID(h.Id).
-		Where("name = ? AND port = ? AND "+standalonePlatformColumn+" = ? AND "+
-			nodeKeyColumn+" = ? AND "+nodeKeyGenerationColumn+" = ? AND "+pendingNodeKeyColumn+" = ? AND "+
-			nodeCertColumn+" = ? AND "+graceUntilColumn+" = ?",
-			h.Name, h.Port, h.StandalonePlatform, h.NodeKeyCiphertext, h.NodeKeyRotationGeneration, h.PendingNodeKeyCiphertext, h.NodeCertFingerprint, h.GraceUntil).
-		Update(changes))
+	_, err = Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+		affected, err := session.Table(&Host{}).ID(h.Id).
+			Where("name = ? AND port = ? AND "+standalonePlatformColumn+" = ? AND "+
+				nodeKeyColumn+" = ? AND "+nodeKeyGenerationColumn+" = ? AND "+pendingNodeKeyColumn+" = ? AND "+
+				nodeCertColumn+" = ? AND "+graceUntilColumn+" = ?",
+				h.Name, h.Port, h.StandalonePlatform, h.NodeKeyCiphertext, h.NodeKeyRotationGeneration, h.PendingNodeKeyCiphertext, h.NodeCertFingerprint, h.GraceUntil).
+			Update(changes)
+		if err := expectNodeKeyTransition(affected, err); err != nil {
+			return nil, err
+		}
+		if save != nil {
+			if err := save(session, h.NodeKeyRotationGeneration+1); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	})
+	return err
 }
 
 // LookupPreviousStandaloneTarget rechecks the live generation and deadline
