@@ -2,13 +2,13 @@
 
 ## 单容器（已有数据库时推荐）
 
-目标平台 Linux AMD64。仅需 Docker 和现成的空数据库，调度器本身不安装数据库、不创建默认管理员，不会自动启动 Shell 节点。使用完整 `scheduler` 镜像而不是精简的 `Dockerfile.release`。本地首次构建在项目根目录运行 `docker build --target scheduler -t gocron-run:final .`。镜像约 1.34 GB（本次测试含工具链与缓存）。使用已构建镜像时：
+目标平台 Linux AMD64。仅需 Docker 和现成的空数据库，调度器本身不安装数据库、不创建默认管理员，不会自动启动 Shell 节点。公开完整版镜像约 1.34 GB（解压后，含工具链与缓存）。使用固定版本启动：
 
 ```sh
 docker run -d --name gocron --restart unless-stopped \
   -p 127.0.0.1:5920:5920 \
   -v gocron-conf:/app/conf -v gocron-log:/app/log \
-  gocron-run:final
+  ghcr.io/xiaojinglong/gocron-upgarde:v1.5.1
 ```
 
 1. 打开 `http://127.0.0.1:5920/`。远端可用 `ssh -L 5920:127.0.0.1:5920 user@server`。不要公开未初始化的安装页；Web HTTPS 另配反代。`healthy` 表示 Web 可访问，安装成功还要确认 `/api/install/status` 返回 `data: true`。
@@ -18,7 +18,7 @@ docker run -d --name gocron --restart unless-stopped \
 
 **身份与兼容**：单容器在空配置卷的 `identity/` 下原子生成两套独立 CA 信任链，目录 0700、文件 0600，运行 UID 10001。客户端 CA 私钥不落盘；调度器客户端身份、节点签发私钥、`app.ini`（含密钥和数据库凭据）必须一起备份。根证书与客户端证书有效期 10 年，不自动续签；到期前规划整套换证与节点重新签发。缺失、损坏、过期或只读时启动失败，切勿删除配置强制重置。旧版未含自动身份的非空卷不要直接启用自动模式；保留原外部证书配置或显式 `-e GOCRON_DOCKER_AUTO_TLS=0` 沿用旧模式。Compose 已提供完整外部证书时不覆盖。构建优先使用内存挂载的临时目录，否则使用 `/dev/shm`；不要使用 `--ipc=host`。标准 Docker 默认 64 MiB 已验证，受限环境空间不足可加 `--shm-size=256m`。
 
-**镜像发布**：`ghcr.io/xiaojinglong/gocron-upgarde:latest` 是预定地址，并非已验证可匿名拉取。待发布后用其替换命令最后的本地标签，生产建议固定版本或 digest。见[验收及发布检查](docker-run-verification.md)。
+**镜像发布**：`latest` 和 `v1.5.1` 已验证匿名拉取。生产建议固定版本或 digest。若无法访问 GHCR，从 [正式版](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.1) 下载离线镜像与 SHA256SUMS，校验后执行 `docker load -i gocron-full-v1.5.1-linux-amd64.docker.tar.gz`，将上面命令最后的镜像名替换为 `gocron-run:v1.5.1`。同页 `alpine-sources.tar.gz` 提供对应 Alpine 源码、补丁和构建说明。见[验收及发布检查](docker-run-verification.md)。
 
 ## Compose 整套安装（备用）
 

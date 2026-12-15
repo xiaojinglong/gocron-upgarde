@@ -12,10 +12,10 @@ GoCron 由 **调度器 `gocron`** 和 **执行节点 `gocron-node`** 组成。HT
 
 ## 一、安装：三种方式任选其一
 
-**已有 MySQL 5.7？推荐单容器启动。** 只运行调度器，浏览器里配置已有数据库；不需要 Compose、额外证书挂载或单独的前端服务。下面使用本地镜像，未发布前首次需在本仓库根目录执行 `docker build --target scheduler -t gocron-run:final .`。已有该镜像时只需一条：
+**已有 MySQL 5.7？推荐单容器启动。** Linux AMD64 直接运行以下命令，首次自动拉取公开镜像。无需登录 GHCR、下载源码、安装 Compose 或手工生成证书。也可[下载 v1.5.1 离线镜像、原生安装包、校验文件及基础组件源码](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.1)。
 
 ```sh
-docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log gocron-run:final
+docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:latest
 ```
 
 访问 [安装页面](http://127.0.0.1:5920/)，填写容器可达的数据库地址和管理员信息。日常执行 `docker restart gocron`。镜像首次启动自动建立节点信任链，支持后台下载 Linux 独立节点或 ZIP。详见 [单容器部署与升级](docs/install-docker.md) 和 [验收记录](docs/docker-run-verification.md)。
@@ -30,11 +30,11 @@ docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v g
 
 ### 方式一：Release 解压运行
 
-以 Linux AMD64 为例，下载本项目同一批的 `gocron-v1.5-linux-amd64.tar.gz` 和 `SHA256SUMS`，不要使用上游旧包替代。先准备独立 MySQL 或 PostgreSQL 库，再用非 root 账号执行：
+以 Linux AMD64 为例，下载本项目同一批的 `gocron-v1.5.1-linux-amd64.tar.gz` 和 `SHA256SUMS`，不要使用上游旧包替代。先准备独立 MySQL 或 PostgreSQL 库，再用非 root 账号执行：
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf gocron-v1.5-linux-amd64.tar.gz
+tar -xzf gocron-v1.5.1-linux-amd64.tar.gz
 cd gocron-linux-amd64
 ./gocron web --host 127.0.0.1 -p 5920
 ```

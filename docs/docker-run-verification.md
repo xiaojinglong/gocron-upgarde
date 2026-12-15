@@ -1,5 +1,7 @@
 # 单容器完整版：验收与上线边界
 
+**v1.5.1 正式版**：[GitHub Release](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.1) · [远端验证](https://github.com/xiaojinglong/gocron-upgarde/actions/runs/49482088095)。正式构建复验三组数据库与签名节点，已手动推送同一受测镜像。匿名拉取 `latest` 和 `v1.5.1` 并启动安装页通过，发布时两者的 GHCR digest 均为 `sha256:bb6079b7a1b1154c558404da28197da525982e38c947f06445c763d4f6998528`。Release 随附 18 个 Alpine 包对应的 11 组源码和构建材料。以下为发布前验证记录。
+
 2026-12-15，Docker Desktop Linux AMD64，Docker 29.8.0。工作树构建的本地镜像 `gocron-run:final`，ID `sha256:27eec201fdfd84b93929ae9aeca1c83982135f2b40ca4433b9e15a793ed3ee37`。不是远端仓库 digest。完整启动方式见 [Docker 安装](install-docker.md)。
 
 ## 实测
