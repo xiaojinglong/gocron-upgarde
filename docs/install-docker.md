@@ -1,51 +1,72 @@
-# Docker 安装
+# Docker 单机部署 GoCron
 
-## 单容器（已有数据库时推荐）
+一台 Linux AMD64 主机、一个调度器容器、一套可访问的数据库即可运行。容器包含管理页面和节点编译器，**不内置数据库，不预设管理员，也不会自动启动 Shell 执行节点**。只运行 HTTP 任务不需要部署节点。
 
-目标平台 Linux AMD64。仅需 Docker 和现成的空数据库，调度器本身不安装数据库、不创建默认管理员，不会自动启动 Shell 节点。公开完整版镜像约 1.34 GB（解压后，含工具链与缓存）。使用固定版本启动：
+## 1. 准备数据库和网络
+
+先准备独立数据库（已验证 MySQL 5.7.44、8.4 和 PostgreSQL 16）。新装用空库，给 GoCron 专用账号授予该库建表、索引、升级表结构和读写权限，不要使用数据库超级用户。MySQL 建库示例见 [MySQL 配置说明](mysql57.md)。升级已有实例则保留原库和表前缀，不要重新安装。
+
+安装页面填写的是**从容器看过去**的数据库地址，不是浏览器访问后台的地址：
+
+| 数据库位置 | 启动容器时 | 安装页的数据库主机 |
+| --- | --- | --- |
+| 内网数据库服务器 | 无需额外参数；防火墙允许调度器访问 | 填数据库的内网 IP 或域名 |
+| 同一台 Linux 主机上的数据库进程 | 在下方 `docker run` 的镜像名**前**加 `--add-host=host.docker.internal:host-gateway`（Docker Engine 20.10+） | 填 `host.docker.internal`。数据库须监听容器可达的接口，若只监听宿主机回环地址则无法连接 |
+| 同一台主机上的数据库容器 | 加 `--network 已有网络名`，让调度器和数据库加入同一个自定义 Docker 网络 | 填数据库容器名或网络别名，使用容器内数据库端口，无需对公网映射数据库端口 |
+| Docker Desktop 宿主机上的数据库 | 一般无需额外参数 | 填 `host.docker.internal` |
+
+容器内的 `127.0.0.1` 指调度器容器自身。不必为了连接方便把数据库对公网开放；数据库密码只在安装页填写，不放入启动命令。
+
+## 2. 启动调度器
+
+在 Docker 主机上执行下面这一条命令即可启动。这里固定使用 `v1.5.2`；本地没有镜像时 Docker 会自动拉取。
 
 ```sh
-docker run -d --name gocron --restart unless-stopped \
-  -p 127.0.0.1:5920:5920 \
-  -v gocron-conf:/app/conf -v gocron-log:/app/log \
-  ghcr.io/xiaojinglong/gocron-upgarde:v1.5.2
+docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:v1.5.2
 ```
 
-1. 打开 `http://127.0.0.1:5920/`。远端可用 `ssh -L 5920:127.0.0.1:5920 user@server`。不要公开未初始化的安装页；Web HTTPS 另配反代。`healthy` 表示 Web 可访问，安装成功还要确认 `/api/install/status` 返回 `data: true`。
-2. 填写已有数据库的主机、端口、库名、专用账号、表前缀与管理员信息。容器内 `127.0.0.1` 是容器自己。数据库在其他服务器时用其可达地址；在 Docker Desktop 宿主机可用 `host.docker.internal`；在 Linux 宿主机可给启动命令加 `--add-host=host.docker.internal:host-gateway`；数据库在另一容器时加 `--network 已有网络名` 并填数据库服务名。按最小权限开放数据库网络，不要把密码放进命令行。见 [MySQL 5.7](mysql57.md)。
-3. 登录后可直接创建 HTTP 任务。Shell 任务在「任务节点」填写可达的节点地址，下载单文件或 ZIP，在目标机以专用低权限账号启动。等待 60 秒再测试连接。不要将下载件上传公开仓库。见[节点身份与换钥](node-request-signing.md)。
-4. `docker logs --tail 50 gocron` 查看启动信息，`docker restart gocron` 日常重启。升级前先备份数据库和两个卷，记录原镜像 ID，停掉旧容器后用同一对卷和同一网络创建新版容器。不要并行启动两个调度器共享卷，不要删除卷；异常时先恢复同一时点的完整备份。
+两个命名卷会自动创建：`gocron-conf` 保存安装配置和节点信任材料，`gocron-log` 保存运行日志。镜像运行用户为 UID 10001；如改用宿主机目录挂载，请确保该账号可写，且其他账号不能读取私钥。端口已占用时只换左侧宿主机端口，例如 `-p 127.0.0.1:15920:5920`。
 
-**身份与兼容**：单容器在空配置卷的 `identity/` 下原子生成两套独立 CA 信任链，目录 0700、文件 0600，运行 UID 10001。客户端 CA 私钥不落盘；调度器客户端身份、节点签发私钥、`app.ini`（含密钥和数据库凭据）必须一起备份。根证书与客户端证书有效期 10 年，不自动续签；到期前规划整套换证与节点重新签发。缺失、损坏、过期或只读时启动失败，切勿删除配置强制重置。旧版未含自动身份的非空卷不要直接启用自动模式；保留原外部证书配置或显式 `-e GOCRON_DOCKER_AUTO_TLS=0` 沿用旧模式。Compose 已提供完整外部证书时不覆盖。构建优先使用内存挂载的临时目录，否则使用 `/dev/shm`；不要使用 `--ipc=host`。标准 Docker 默认 64 MiB 已验证，受限环境空间不足可加 `--shm-size=256m`。
+在 Docker 主机上打开 `http://127.0.0.1:5920/`。远程安装时，在**自己的电脑**执行 `ssh -L 5920:127.0.0.1:5920 user@server`，再打开该地址。默认仅绑定回环，避免未初始化的安装页被他人访问；需要团队访问时，请使用受访问控制的 HTTPS 反向代理。节点的双向 TLS 不代替后台 HTTPS。
 
-**镜像发布**：`latest` 和 `v1.5.2` 已验证匿名拉取。生产建议固定版本或 digest。若无法访问 GHCR，从 [正式版](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.2) 下载离线镜像与 SHA256SUMS，校验后执行 `docker load -i gocron-full-v1.5.2-linux-amd64.docker.tar.gz`，将上面命令最后的镜像名替换为 `gocron-run:v1.5.2`。同页 `alpine-sources.tar.gz` 提供对应 Alpine 源码、补丁和构建说明。见[验收及发布检查](docker-run-verification.md)。
+**离线安装：** 从 [同版发行页](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.2) 下载离线镜像和 `SHA256SUMS`，在二者所在目录执行：
 
-## Compose 整套安装（备用）
-
-适用于 Linux 和 macOS。本方案从当前源码构建调度器（含 Web UI）和执行节点，启动独立的 MySQL 8.4。不需要在宿主机安装 Go、Node.js 或 MySQL。首次构建需能下载基础镜像和依赖；调度器镜像包含生成节点安装包所需的 Go 工具链和缓存，请预留数 GB 空间。
-
-## 启动
-
-安装 Docker Engine + Compose v2（支持 `up --wait`）或 Docker Desktop，以及 Bash、OpenSSL 和 curl。使用能连接**本机** Docker 的普通用户，在源码根目录执行：
-
-```bash
-bash scripts/docker-up.sh
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+docker load -i gocron-full-v1.5.2-linux-amd64.docker.tar.gz
 ```
 
-脚本等待数据库就绪，完成首次安装，检查页面、JS 和验证码接口，再为 `node:5921` 签发独立的命令签名密钥并启动节点。Web 只绑定 [127.0.0.1:15920](http://127.0.0.1:15920/)，数据库和节点不映射宿主端口。远程服务器建议使用 SSH 隧道，例如 `ssh -L 15920:127.0.0.1:15920 user@server`，然后在本机打开上述地址。
+确认镜像文件校验为 `OK` 后再导入。无需 `docker pull`；将上方启动命令最后的镜像名换成 `gocron-run:v1.5.2`，其他参数不变。
 
-用户名 `admin`。在本机私下查看 `.local/admin-password.txt` 获取随机初始密码，按页面提示输入验证码；登录后及时修改密码。脚本不会打印密码，也不会重置已修改的密码。节点启动后有约 60 秒防重放保护期，此时签名任务可能暂时失败。等待保护期结束后，可在主机列表测试 `node` 连通性；创建一个 HTTP GET 任务，请求 `http://scheduler:5920/api/install/status`，在执行日志中确认返回 `data: true`。
+## 3. 首次安装并确认能运行任务
 
-## 日常操作
+1. 在安装页填写数据库连接信息、库名、表前缀及自己设置的管理员账号、密码和邮箱。保存后用管理员账号和图片验证码登录。
+2. 在宿主机执行 `curl -fsS http://127.0.0.1:5920/api/install/status`，确认返回 `code: 0`、`data: true`。容器 `healthy` 只表示 Web 服务有响应，并不表示数据库安装已完成。
+3. 新建一个 HTTP GET 任务，地址填 `http://127.0.0.1:5920/api/install/status`。这次请求由调度器访问**自身**，因此使用容器内的端口 `5920`。打开「记录执行日志」，手动运行一次，确认执行成功并看到 `data: true`。
+4. 如需 Shell 任务，在「任务节点 → 新增」填写**调度器可达的节点 IP 或主机名**（不含协议和端口）、别名和单独的端口，选择目标 Linux 架构，下载节点程序或 ZIP。在目标机以专用低权限账号运行，等待 60 秒启动保护期后点「测试连接」。凭据包含在下载件中，不要公开分享。详见[节点操作说明](node-request-signing.md)。
 
-```bash
-docker compose --env-file .local/compose.env ps
-docker compose --env-file .local/compose.env stop
-bash scripts/docker-up.sh  # 再次启动或更新源码后重新构建
+## 4. 查看日志、启停和排错
+
+```sh
+docker ps -a --filter name=gocron
+docker logs --tail 50 gocron
+docker exec gocron tail -n 50 /app/log/cron.log
+docker restart gocron
 ```
 
-- 端口冲突可在启动前设置 `export GOCRON_WEB_PORT=25920`。以后管理或重建同一实例时保持设置一致。
-- 多实例须同时更换项目名、端口和状态目录，例如 `export COMPOSE_PROJECT_NAME=gocron2 GOCRON_WEB_PORT=25920 GOCRON_STATE_DIR="$HOME/.gocron2"`。使用全新专用目录，放在源码树外并确保 Docker 可以挂载；上面命令和密码路径中的 `.local` 也换成该目录。不要让两个安装复用密钥、卷或数据库。
-- 升级前先备份。`db`、`scheduler-config`、`scheduler-logs` 和 `node-state` 为项目独立的 Docker 命名卷。停机后将这些卷和 `.local` 一起安全备份、成套恢复。**不要执行 `down -v`，不要删除 `.local` 后重装来修复已有实例。** 状态目录包含密码、CA 私钥及节点签名材料，不要提交、公开或分享完整的 `docker compose config` 输出。
-- mTLS 仅用于调度器与节点通信，不是 Web HTTPS。初始节点与调度器证书有效期 180 天，CA 有效期 365 天，重复启动不会自动续签。到期前安排续签和备份。宿主机的 `pki` 父目录限制为 `0700`；挂载的子目录需允许容器内 UID 10001 读取，不要放宽父目录权限。
-- 若初始化中断，先检查 `ps` 及 `docker compose --env-file .local/compose.env logs --tail 50 scheduler node`，核对挂载权限、端口及剩余磁盘空间，再用相同配置重试。如果已有数据库卷但缺少状态目录、证书标记、节点 ID 或签名密钥，脚本会停止，不自动补发密钥。若本地节点身份存在但数据库卷丢失，也会停止。请核对项目名和状态目录，恢复匹配的备份，不要强行覆盖。
+只需暂时停机时用 `docker stop gocron`，之后用 `docker start gocron`。日常重启不用重建、删卷或重新填写安装页。
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 本机可以访问，远端浏览器打不开 | 这是默认的回环绑定；使用 SSH 转发或 HTTPS 反向代理，不要直接公开安装页 |
+| 安装页报告数据库连接失败 | 按第 1 节检查主机名、端口、账号授权、数据库监听接口和防火墙 |
+| 重建后再次出现安装页 | 先停下检查原配置卷、数据库和表前缀；不要提交新安装或删库 |
+| 节点程序编译失败 | 确认使用完整调度器镜像，查看运行日志和签发材料权限。构建需要内存临时目录；默认 64 MiB `/dev/shm` 已验证，受限环境可在重建时设置 `--shm-size=256m`，不要使用 `--ipc=host` |
+
+## 5. 备份、升级与回退
+
+升级前记录当前镜像摘要、端口、网络、额外参数及两个卷名。在维护窗口停止派单，备份**同一时点**的数据库、`gocron-conf`、`gocron-log` 和外部节点身份/换钥状态，验证备份可恢复。配置卷含 `app.ini`、数据库凭据、`auth_secret` 和 `identity/`；支持程序记录的版本还含 `node-programs/` 密文。不要公开备份或只备份数据库。
+
+先拉取目标版本，再停止旧容器，保留旧容器作回退，使用第 2 节的命令以**原端口、网络、卷和环境参数**创建新版容器，只替换镜像版本。不要让两个调度器同时使用同一套配置或派发同一批任务。验证安装状态、登录、一条 HTTP 任务，以及使用中的 Shell 节点后，再恢复业务。需要回退时先停新版；若数据库结构已变化，恢复配套的数据库和卷备份，不能只切换镜像。
+
+首次启动时，空配置卷会自动生成两套独立的 CA 信任链；已有自动身份会校验并复用，不覆盖。若是使用外部证书的旧实例，应保留原证书挂载和环境变量；原来未启用自动身份的非空卷不要直接启用自动模式，可显式设置 `-e GOCRON_DOCKER_AUTO_TLS=0`。证书丢失、损坏或过期应从备份恢复或按计划换证，不要删除配置卷强行重置。详见[部署与回滚手册](deployment-runbook.md)及[单机容器验收记录](docker-run-verification.md)。

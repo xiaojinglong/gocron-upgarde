@@ -1,6 +1,6 @@
 # GoCron 部署、升级与回滚手册
 
-第一次安装请先选入口：[Release 压缩包或源码安装](install-native.md) · [Docker Compose 安装](install-docker.md) · [三种安装验收记录](install-verification.md)。已有环境升级直接看第 4 节，不要重新安装。
+第一次安装请先选入口：[Release 压缩包或源码安装](install-native.md) · [Docker 单机部署](install-docker.md) · [三种安装验收记录](install-verification.md)。已有环境升级直接看第 4 节，不要重新安装。
 
 ## 1. 部署前核对
 
@@ -8,15 +8,15 @@
 - 调度器与节点之间使用双向 TLS 和独立节点签名 Key。不要将节点的 `5921` 暴露给整个内网；在目标节点只允许调度器访问。
 - 生产环境应通过 HTTPS 接入管理界面，不共享管理员账号，不将执行节点以 root 身份运行。需要向用户授予任意 Shell 权限时，应先确认其属于受信任的运维人员。
 
-## 2. Windows 本机初始化与检查
+## 2. 单机容器启动后检查
 
-在仓库根目录执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/local-up.ps1`。打开 `http://127.0.0.1:15920/`，管理员用户名 `admin`，初始密码在 `.local/admin-password.txt`。输入图形验证码后进入仪表盘。执行 `docker compose --env-file .local/compose.env ps` 核对数据库、调度器和节点的健康状态。节点刚启动的前 60 秒会拒绝执行请求，之后再对节点使用「测试连接」。
+按 [Docker 单机部署手册](install-docker.md) 启动容器，打开 `http://127.0.0.1:5920/`，连接已有数据库并设置管理员账号。用 `docker ps --filter name=gocron` 检查状态，并确认 `/api/install/status` 返回 `data: true`。输入图片验证码登录后再验证任务；调度器正常启动并不代表执行节点已经在线。
 
 在任务列表先创建一条测试 HTTP 任务和一条使用无副作用命令的测试 Shell 任务，在任务日志中查看状态、输出和执行时间。关闭执行日志的任务不再新增日志行，须从目标端确认执行结果。首次使用通知前，单独验证真实接收端效果，不要把通知送达与任务执行成功混为一谈。
 
 ## 3. 从后台部署外部 Linux 节点
 
-本节要求后台已配置离线节点构建器、签发 CA 与 mTLS。完整 Compose 安装包含此能力；普通原生安装请先按[通用节点说明](install-native.md)手动登记身份，不能仅依靠调度器压缩包生成专属程序。
+本节要求后台已配置离线节点构建器、签发 CA 与 mTLS。Docker 单机完整版包含此能力；普通原生安装请先按[通用节点说明](install-native.md)手动登记身份，不能仅依靠调度器压缩包生成专属程序。
 
 1. 目标机器用专用低权限用户准备私有工作目录，先确认 CPU 架构、调度器可达的地址和使用端口。
 2. 后台进入「任务节点 → 新增节点」，选择与目标机匹配的 AMD64 或 ARM64。点击「保存并下载安装包」，将包经受控渠道交给该节点的管理员。

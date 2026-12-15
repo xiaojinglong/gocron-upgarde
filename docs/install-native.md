@@ -46,7 +46,7 @@ cd bin
 
 1. 访问 `http://127.0.0.1:5920/`。若安装在远端，保持回环监听，通过 `ssh -L 5920:127.0.0.1:5920 user@server` 转发到本机，不要把未初始化的后台直接暴露到公网。
 2. 选择数据库类型、填写**从调度器可达**的地址、端口、用户名、密码、库名和可选表前缀（例如 `gc_`）。MySQL 默认 3306，PostgreSQL 默认 5432。创建自己的管理员账号、密码和邮箱，点击「安装」。
-3. 访问 `/api/install/status`，确认 JSON 的 `code` 为 0、`data` 为 true。使用管理员账号与六位验证码登录，进入仪表盘。非 Docker 安装不会生成 `.local/admin-password.txt`。
+3. 访问 `/api/install/status`，确认 JSON 的 `code` 为 0、`data` 为 true。使用刚创建的管理员账号、密码与六位验证码登录，进入仪表盘。
 4. 创建 HTTP GET 主任务，测试地址 `http://127.0.0.1:5920/api/install/status`，周期 `0 */5 * * * *`。先手动运行一次，查看日志是否成功并包含 `data:true` 对应的 JSON；启用后确认定时触发，再停用测试任务。若调整了 Web 端口，测试 URL 也要一起调整。
 5. 重启时在原运行目录使用相同启动命令，保留原配置和数据库。调度器启动时会等待数据库，若重复出现安装页，先检查配置位置、权限和数据库连接，不要删库。查看 `log/cron.log` 诊断启动或调度故障。建议由系统服务管理进程生命周期，确保工作目录、账号与数据目录固定。
 
@@ -67,7 +67,7 @@ export GOCRON_NODE_KEY_FILE="$PWD/signing-key"
 ./gocron-node -s 0.0.0.0:5921 -enable-tls -ca-file ca.pem -cert-file cert.pem -key-file key.pem
 ```
 
-防火墙仅放行调度器，证书 SAN 须匹配后台登记地址。等待 60 秒再点「测试连接」。需要持久化在线轮换时，在首次启用 TLS 节点前设置 `GOCRON_NODE_ROTATION_STATE_FILE` 指向私有、持久目录内的绝对文件路径。后台动态编译单文件和 ZIP 还需专门构建器、源码、Go 工具链、tmpfs 和签发 CA；**普通 Release 与 `make source` 不自动配置此功能**，优先使用完整 Compose 安装。
+防火墙仅放行调度器，证书 SAN 须匹配后台登记地址。等待 60 秒再点「测试连接」。需要持久化在线轮换时，在首次启用 TLS 节点前设置 `GOCRON_NODE_ROTATION_STATE_FILE` 指向私有、持久目录内的绝对文件路径。后台动态编译单文件和 ZIP 还需专门构建器、源码、Go 工具链、tmpfs 和签发 CA；**普通 Release 与 `make source` 不自动配置此功能**。需要在后台生成节点程序时，推荐[Docker 单机安装](install-docker.md)。
 
 ## 5. 维护者构建 Release
 
