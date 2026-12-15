@@ -1,0 +1,59 @@
+name: Verify and publish full scheduler
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version tag, e.g. v1.5.1'
+        type: string
+        required: true
+  release:
+    types: [published]
+permissions:
+  contents: read
+concurrency:
+  group: full-scheduler-release
+  cancel-in-progress: false
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: ${{ github.event_name == 'release' && 'ghcr-release' || 'docker-check' }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ github.event.release.tag_name || inputs.version }}
+      IMAGE: ghcr.io/xiaojinglong/gocron-upgarde
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release inputs
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || exit 1
+      - name: Test Go and build Linux AMD64 scheduler
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src golang:1.27-alpine sh -ec 'go test -mod=readonly -count=1 ./... && go vet -mod=readonly ./...'
+          docker build --platform linux/amd64 --target scheduler --label "org.opencontainers.image.revision=$GITHUB_SHA" -t gocron-run:verify .
+      - name: Verify fresh database, restart, recreation and identity protection
+        run: |
+          for db in mysql57 mysql84 postgres; do
+            python3 scripts/test-docker-run.py --db "$db"
+          done
+      - name: Verify actual node generation, signed RPC and key retirement
+        run: python3 scripts/test-docker-node.py
+      - name: Publish only after distribution review
+        if: >-
+          github.repository == 'xiaojinglong/gocron-upgarde' &&
+          github.event_name == 'release' && !github.event.release.prerelease
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REVIEWED: ${{ vars.GOCRON_DISTRIBUTION_REVIEWED }}
+        run: |
+          [[ "$REVIEWED" == "$GITHUB_SHA" ]] || { echo 'Distribution review missing for this commit'; exit 1; }
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag gocron-run:verify "$IMAGE:$VERSION"
+          docker push "$IMAGE:$VERSION"
+          docker tag gocron-run:verify "$IMAGE:latest"
+          docker push "$IMAGE:latest"

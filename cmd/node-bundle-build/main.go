@@ -31,6 +31,15 @@ func main() {
 	}
 }
 
+// Compose mounts /tmp in memory. Plain docker run supplies /dev/shm instead.
+// The private directory is checked again before any identity is written.
+func buildTempDir() string {
+	if dir := os.TempDir(); onTmpfs(dir) {
+		return dir
+	}
+	return "/dev/shm"
+}
+
 func build(platform string, input io.Reader, output io.Writer) error {
 	var arch string
 	switch platform {
@@ -50,7 +59,7 @@ func build(platform string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp("", "gocron-build-")
+	work, err := os.MkdirTemp(buildTempDir(), "gocron-build-")
 	if err != nil {
 		return errors.New("cannot create restricted build directory")
 	}

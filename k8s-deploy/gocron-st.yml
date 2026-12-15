@@ -31,6 +31,7 @@ spec:
         - name: scheduler
           image: gocron-upgrade-local:scheduler
           env:
+            - {name: GOCRON_DOCKER_AUTO_TLS, value: "0"}
             - {name: GOCRON_RPC_TLS_DIR, value: /tls}
           ports:
             - {containerPort: 5920, name: web}

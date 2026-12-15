@@ -5,12 +5,31 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ouqiang/gocron/internal/modules/rpc/auth"
 )
+
+func TestBuildMemoryDirectory(t *testing.T) {
+	if !onTmpfs("/dev/shm") || onTmpfs(os.TempDir()) {
+		t.Skip("requires standard Linux Docker mounts")
+	}
+	if got := buildTempDir(); got != "/dev/shm" {
+		t.Fatalf("expected Docker shared memory, got %q", got)
+	}
+	work, err := os.MkdirTemp("/dev/shm", "gocron-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(work)
+	t.Setenv("TMPDIR", work)
+	if got := buildTempDir(); got != work {
+		t.Fatal("must preserve an explicitly mounted tmpfs")
+	}
+}
 
 func TestBuilderRejectsInvalidInputBeforeCompiling(t *testing.T) {
 	for _, fixture := range []struct{ platform, key, want string }{

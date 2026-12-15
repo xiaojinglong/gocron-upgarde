@@ -12,13 +12,21 @@ GoCron 由 **调度器 `gocron`** 和 **执行节点 `gocron-node`** 组成。HT
 
 ## 一、安装：三种方式任选其一
 
+**已有 MySQL 5.7？推荐单容器启动。** 只运行调度器，浏览器里配置已有数据库；不需要 Compose、额外证书挂载或单独的前端服务。下面使用本地镜像，未发布前首次需在本仓库根目录执行 `docker build --target scheduler -t gocron-run:final .`。已有该镜像时只需一条：
+
+```sh
+docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log gocron-run:final
+```
+
+访问 [安装页面](http://127.0.0.1:5920/)，填写容器可达的数据库地址和管理员信息。日常执行 `docker restart gocron`。镜像首次启动自动建立节点信任链，支持后台下载 Linux 独立节点或 ZIP。详见 [单容器部署与升级](docs/install-docker.md) 和 [验收记录](docs/docker-run-verification.md)。
+
 | 方式 | 适合场景 | 准备工作 | 初始访问地址 |
 | --- | --- | --- | --- |
 | [Release 压缩包](docs/install-native.md#2a-release-压缩包) | 服务器不装编译环境 | 下载本重构版调度器包、准备数据库 | `http://127.0.0.1:5920/` |
 | [源码构建](docs/install-native.md#2b-从源码安装) | 需要二次开发、自行打包 | Go 1.27、Node.js ≥ 24、npm、GNU Make、Bash | `http://127.0.0.1:5920/` |
-| [Docker Compose](docs/install-docker.md) | 一次部署调度器、MySQL、执行节点和签发工具 | Docker Compose v2+、OpenSSL | `http://127.0.0.1:15920/` |
+| [Docker](docs/install-docker.md) | 单容器接已有数据库；或 Compose 部署整套 | Docker；整套另需 Compose、OpenSSL | 单容器 5920 / Compose 15920 |
 
-已有 MySQL 5.7 时建议用前两种，数据库由你指定；完整 Compose 默认另建 MySQL 8.4。详见[三种安装的实测结果和复验方法](docs/install-verification.md)。
+单容器、压缩包和源码方式都可指定已有数据库；完整 Compose 默认另建 MySQL 8.4。详见[原有安装实测及复验方法](docs/install-verification.md)。
 
 ### 方式一：Release 解压运行
 
@@ -43,7 +51,7 @@ cd bin
 
 **上述两种方式**：访问 `http://127.0.0.1:5920/`，填写连接信息、可选表前缀和管理员账号，安装成功后用自己设置的密码登录。只使用 HTTP 任务时不需要节点。运行 Shell 任务需另行部署通用节点并配置身份；[完整安装、节点配置和验证步骤](docs/install-native.md)。原生方式默认不包含后台动态编译环境。维护者可用 `make release VERSION=v1.5` 生成当前平台的调度器包、通用节点包及校验文件，输出到 `release/`。
 
-### 方式三：Docker Compose
+### 方式三：Docker（单容器见上；以下仅用于 Compose 整套部署）
 
 Linux / macOS 在仓库根目录执行 `bash scripts/docker-up.sh`，操作细节见 [Docker 安装手册](docs/install-docker.md)。Windows 使用下面的 PowerShell 入口。
 
@@ -103,7 +111,7 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 ## 三、部署外部节点
 
-以下下载功能需要完整 Compose 环境或另行配置离线构建器和签发材料。原生安装也可直接使用[手动配置的通用节点](docs/install-native.md)。
+以下下载功能在单容器完整版和 Compose 中均可用。原生安装可另行配置离线构建器和签发材料，或使用[手动配置的通用节点](docs/install-native.md)。
 
 1. 从「任务节点 → 新增节点」填写调度器可访问的主机名或 IP、别名和端口（默认 `5921`）。填入的地址需要与节点 TLS 证书匹配。
 2. 选择单文件 Linux AMD64 或 ARM64，下载该节点专用程序。在目标机以低权限用户运行 `chmod 700 ./gocron-node` 和 `./gocron-node`，无需外置证书、配置或状态文件。也可选择兼容 ZIP。程序及包均包含节点身份，**不可公开共享，也不要装到另一台机器**。

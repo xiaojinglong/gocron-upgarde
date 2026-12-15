@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -83,6 +84,9 @@ func runWeb(ctx *cli.Context) {
 	setEnvironment(ctx)
 	// 初始化应用
 	app.InitEnv(AppVersion)
+	if err := configureDockerIdentity(filepath.Dir(app.AppConfig)); err != nil {
+		logger.Fatalf("Docker TLS 初始化失败，请检查外部配置、卷权限或从备份恢复原始 conf，勿重新安装: %s", err)
+	}
 	// 捕捉信号,配置热更新等
 	go catchSignal()
 	// 初始化模块 DB、定时任务等

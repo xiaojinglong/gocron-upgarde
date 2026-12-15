@@ -45,6 +45,8 @@ EXPOSE 5921
 ENTRYPOINT ["/app/gocron-node"]
 
 FROM runtime AS scheduler
+ENV GOCRON_DOCKER_AUTO_TLS=1
+LABEL org.opencontainers.image.source="https://github.com/xiaojinglong/gocron-upgarde"
 COPY --from=builder /out/gocron /app/gocron
 COPY --from=builder /out/node-bundle-build /app/node-bundle-build
 COPY --from=builder /usr/local/go /usr/local/go
@@ -56,4 +58,5 @@ COPY --from=builder /src/docs/licenses/go /opt/gocron-node-src/docs/licenses/go
 COPY --from=builder /src/cmd/node /opt/gocron-node-src/cmd/node
 COPY --from=builder /src/internal/modules /opt/gocron-node-src/internal/modules
 EXPOSE 5920
+HEALTHCHECK --interval=15s --timeout=4s --start-period=10s --retries=4 CMD wget -q -O /dev/null http://127.0.0.1:5920/api/install/status || exit 1
 ENTRYPOINT ["/app/gocron", "web"]
