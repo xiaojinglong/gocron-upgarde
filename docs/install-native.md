@@ -14,11 +14,11 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 ## 2A. Release 压缩包
 
-从本项目维护者发布的同一批产物获取 `gocron-v1.5-linux-amd64.tar.gz` 及 `SHA256SUMS`，需要 Shell 时再取 `gocron-node-v1.5-linux-amd64.tar.gz`。不是上游仓库的同名包。解压前先用可信渠道发布的校验值核对下载文件。将运行目录交给专用非 root 账户，以下操作用该账户执行。
+从本项目维护者发布的同一批产物获取 `gocron-v1.5.2-linux-amd64.tar.gz` 及 `SHA256SUMS`，需要 Shell 时再取 `gocron-node-v1.5.2-linux-amd64.tar.gz`。不是上游仓库的同名包。解压前先用可信渠道发布的校验值核对下载文件。将运行目录交给专用非 root 账户，以下操作用该账户执行。
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS
-tar -xzf gocron-v1.5-linux-amd64.tar.gz
+tar -xzf gocron-v1.5.2-linux-amd64.tar.gz
 cd gocron-linux-amd64
 ./gocron --version
 ./gocron web --host 127.0.0.1 -p 5920

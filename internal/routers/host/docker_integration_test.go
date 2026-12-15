@@ -74,6 +74,7 @@ func TestDockerNode(t *testing.T) {
 	server.Post("/create-standalone", CreateStandalone)
 	server.Post("/create-bundle", CreateBundle)
 	server.Post("/replace-standalone/:id", ReplaceStandalone)
+	server.Post("/regenerate-program/:id", RegenerateProgram)
 	server.Post("/end-grace/:id", EndGrace)
 	post := func(path string, form url.Values, contentType string) []byte {
 		t.Helper()
@@ -120,7 +121,7 @@ func TestDockerNode(t *testing.T) {
 	}
 	archive := post("/create-bundle", create("127.0.0.3", "6491", native), "application/zip")
 	zipped := lookup("127.0.0.3")
-	startDockerNode(t, zipped, archive, true)
+	stopZip := startDockerNode(t, zipped, archive, true)
 	// Honor the full production authentication window. Never retry a dispatch.
 	time.Sleep(62 * time.Second)
 	echo := func(h models.Host, revoked bool) {
@@ -141,6 +142,16 @@ func TestDockerNode(t *testing.T) {
 		t.Logf("host %d generation %d: echo revoked=%t as expected", h.Id, node.NodeKeyRotationGeneration, revoked)
 	}
 	echo(zipped, false)
+	convertedProgram := post(fmt.Sprintf("/regenerate-program/%d", zipped.Id), url.Values{"platform": {native}}, binaryType)
+	converted := lookup(zipped.Name)
+	if converted.Id != zipped.Id || converted.Port != zipped.Port || converted.StandalonePlatform != native || converted.GraceUntil <= time.Now().Unix() {
+		t.Fatal("ZIP node conversion changed its endpoint or did not set grace")
+	}
+	echo(converted, false)
+	post(fmt.Sprintf("/end-grace/%d", converted.Id), url.Values{"generation": {fmt.Sprint(converted.NodeKeyRotationGeneration)}}, "application/json; charset=utf-8")
+	echo(converted, true)
+	stopZip()
+	startDockerNode(t, converted, convertedProgram, false)
 	echo(original, false)
 	path := fmt.Sprintf("/replace-standalone/%d", original.Id)
 	replacement := post(path, url.Values{"grace_minutes": {"60"}}, binaryType)
@@ -163,6 +174,7 @@ func TestDockerNode(t *testing.T) {
 	stop = startDockerNode(t, next, replacement, false)
 	time.Sleep(62 * time.Second)
 	echo(next, false)
+	echo(converted, false)
 	immediate := post(path, url.Values{"grace_minutes": {"0"}}, binaryType)
 	assertRetired()
 	stop()

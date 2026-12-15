@@ -12,7 +12,7 @@ GoCron 由 **调度器 `gocron`** 和 **执行节点 `gocron-node`** 组成。HT
 
 ## 一、安装：三种方式任选其一
 
-**已有 MySQL 5.7？推荐单容器启动。** Linux AMD64 直接运行以下命令，首次自动拉取公开镜像。无需登录 GHCR、下载源码、安装 Compose 或手工生成证书。也可[下载 v1.5.1 离线镜像、原生安装包、校验文件及基础组件源码](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.1)。
+**已有 MySQL 5.7？推荐单容器启动。** Linux AMD64 直接运行以下命令，首次自动拉取公开镜像。无需登录 GHCR、下载源码、安装 Compose 或手工生成证书。也可[下载 v1.5.2 离线镜像、原生安装包、校验文件及基础组件源码](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.2)。
 
 ```sh
 docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v gocron-conf:/app/conf -v gocron-log:/app/log ghcr.io/xiaojinglong/gocron-upgarde:latest
@@ -30,11 +30,11 @@ docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v g
 
 ### 方式一：Release 解压运行
 
-以 Linux AMD64 为例，下载本项目同一批的 `gocron-v1.5.1-linux-amd64.tar.gz` 和 `SHA256SUMS`，不要使用上游旧包替代。先准备独立 MySQL 或 PostgreSQL 库，再用非 root 账号执行：
+以 Linux AMD64 为例，下载本项目同一批的 `gocron-v1.5.2-linux-amd64.tar.gz` 和 `SHA256SUMS`，不要使用上游旧包替代。先准备独立 MySQL 或 PostgreSQL 库，再用非 root 账号执行：
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf gocron-v1.5.1-linux-amd64.tar.gz
+tar -xzf gocron-v1.5.2-linux-amd64.tar.gz
 cd gocron-linux-amd64
 ./gocron web --host 127.0.0.1 -p 5920
 ```
@@ -106,7 +106,7 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 2. 选择执行方式：
    - **HTTP**：调度器访问目标 URL，不经过节点。首次验证可以填在 Compose 内部可访问的 `http://scheduler:5920/api/install/status`。
    - **Shell**：选择节点并填写命令；首次验证可在隔离环境运行 `echo gocron-ok`。命令使用节点进程的权限及工作环境，不是调度器的权限。
-3. 保存后可从列表手动运行一次，通过「任务日志」核对状态、耗时与结果。关闭「记录执行详情」后仍保留状态等统计信息，但不保存命令和输出。
+3. 开启「记录执行日志」时，可从任务日志核对状态、耗时与结果。关闭后，手动、定时和依赖执行不新增任务日志，不计入执行统计，也无法从日志页停止该次 Shell 任务。历史记录和操作审计保留，已配置的通知仍发送但不含输出。
 4. 备份、写入、删除等有副作用的任务应先验证幂等性，再启用重试。调度器不会自动重放结果不明的旧运行记录。
 
 ## 三、部署外部节点
@@ -116,7 +116,7 @@ CREATE DATABASE gocron CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 1. 从「任务节点 → 新增节点」填写调度器可访问的主机名或 IP、别名和端口（默认 `5921`）。填入的地址需要与节点 TLS 证书匹配。
 2. 选择单文件 Linux AMD64 或 ARM64，下载该节点专用程序。在目标机以低权限用户运行 `chmod 700 ./gocron-node` 和 `./gocron-node`，无需外置证书、配置或状态文件。也可选择兼容 ZIP。程序及包均包含节点身份，**不可公开共享，也不要装到另一台机器**。
 3. 配置防火墙仅接受调度器来源；待节点就绪后在后台测试连接，再选择该节点执行任务。
-4. 单文件节点换钥需要从后台生成并替换新程序；已有 ZIP/手动配置节点仍可在线轮换，须妥善保留节点持久化状态。详细边界及手动配置见[节点签名与换钥说明](docs/node-request-signing.md)。
+4. 已有节点统一点击「重新生成节点程序」。普通节点保留原 ID 和任务绑定并转为单文件节点；已签发且无待续轮换时默认保留 60 分钟宽限，也可立即失效。首次签发不需要宽限，旧轮换未完成时须确认立即废止旧密钥与待轮换密钥。详见[节点签名与换钥说明](docs/node-request-signing.md)。
 
 ## 四、开发与验证
 

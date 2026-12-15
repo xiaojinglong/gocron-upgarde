@@ -158,15 +158,55 @@ for (const [resource, id] of [['task', task.id], ['user', user.id]]) {
   })
 }
 
-test('admin rotates a provisioned node without exposing a key dialog', async t => {
-  const {page} = await open(t)
+for (const pending of [false, true]) {
+  test(`first issuance or pending rotation uses download (pending=${pending})`, async t => {
+    const {page} = await open(t)
+    await page.route(url => url.pathname === '/api/host', route => route.fulfill({json: {code: 0, data: list([{...host, has_node_key: pending, has_pending_node_key_rotation: pending}])}}))
+    await login(page, '/host')
+    await page.getByRole('button', {name: '重新生成节点程序', exact: true}).click()
+    await page.getByText(pending ? /待轮换密钥立即失效/ : /这是首次签发/).waitFor()
+    assert.equal(await page.getByRole('radio', {name: /60 分钟/}).count(), 0)
+    const request = page.waitForRequest('**/api/host/regenerate-program/7')
+    await page.getByRole('button', {name: '确认生成并下载', exact: true}).click()
+    assert.equal((await request).postData(), 'platform=linux-amd64&grace_minutes=0')
+  })
+}
+
+test('regenerating a node program replaces online rotation and downloads an executable', async t => {
+  const {page, requests} = await open(t)
+  const url = '**/api/host/regenerate-program/7'
+  const filename = 'gocron-node-7-linux-arm64'
+  const binary = Buffer.from('7f454c46', 'hex')
+  let regenerations = 0
+  await page.route(url, route => {
+    regenerations++
+    return route.fulfill({contentType: 'application/octet-stream', headers: {
+      'content-disposition': `attachment; filename="${filename}"`
+    }, body: binary})
+  })
   await login(page, '/host')
-  await page.getByRole('button', {name: '在线轮换密钥', exact: true}).click()
-  const rotation = page.waitForRequest('**/api/host/rotate-key/7')
-  await page.getByRole('button', {name: '确认轮换', exact: true}).click()
-  assert.equal((await rotation).method(), 'POST')
-  await page.getByText('节点密钥已在线轮换', {exact: true}).waitFor()
-  assert.equal(await page.getByRole('dialog', {name: /节点密钥（仅显示一次）/}).count(), 0)
+  const row = page.getByRole('row').filter({hasText: 'fixture-node'})
+  assert.equal(await row.getByRole('button', {name: '在线轮换密钥', exact: true}).count(), 0)
+  await row.getByRole('button', {name: '重新生成节点程序', exact: true}).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('重新生成节点程序', {exact: true}).waitFor()
+  await dialog.locator('.el-select').click()
+  await page.getByRole('option', {name: 'Linux ARM64'}).click()
+  await dialog.getByText('立即失效', {exact: true}).click()
+  const request = page.waitForRequest(req => new URL(req.url()).pathname === '/api/host/regenerate-program/7')
+  const download = page.waitForEvent('download')
+  await dialog.getByRole('button', {name: '确认生成并下载', exact: true}).evaluate(button => { button.click(); button.click() })
+  const sent = await request
+  assert.equal(sent.method(), 'POST')
+  assert.equal(sent.headers()['auth-token'], 'fixture-token')
+  assert.equal(sent.postData(), 'platform=linux-arm64&grace_minutes=0')
+  const downloaded = await download
+  assert.equal(downloaded.suggestedFilename(), filename)
+  assert.deepEqual(await readFile(await downloaded.path()), binary)
+  await page.getByText(/请使用下载的新程序替换旧节点并重新启动/).waitFor()
+  assert.equal(regenerations, 1)
+  assert.equal(await page.getByRole('dialog', {name: '重新生成节点程序'}).count(), 0)
+  assert.equal(requests.some(req => req.url().includes('/rotate-key/')), false)
 })
 
 async function fillNewNode(page) {
@@ -292,7 +332,7 @@ test('standalone replacement requires confirmation and uses the stored Linux pla
   const row = page.getByRole('row').filter({hasText: 'standalone-node'})
   await row.getByText('Linux ARM64', {exact: true}).waitFor()
   assert.equal(await row.getByRole('button', {name: '在线轮换密钥', exact: true}).count(), 0)
-  const replace = row.getByRole('button', {name: '替换并下载', exact: true})
+  const replace = row.getByRole('button', {name: '重新生成节点程序', exact: true})
   await replace.click()
   const grace = page.getByRole('radio', {name: /60 分钟/})
   assert.ok(await grace.isChecked())
@@ -325,7 +365,7 @@ test('standalone immediate replacement explicitly opts out of grace', async t =>
   const url = '**/api/host/replace-standalone/8'
   await page.route(url, route => route.fulfill({json: {code: 1, message: '节点状态已更新'}}))
   await login(page, '/host')
-  await page.getByRole('button', {name: '替换并下载', exact: true}).click()
+  await page.getByRole('row').filter({hasText: 'standalone-node'}).getByRole('button', {name: '重新生成节点程序', exact: true}).click()
   await page.getByText('立即失效', {exact: true}).click()
   const request = page.waitForRequest(url)
   await page.getByRole('button', {name: '确认替换并下载'}).click()
@@ -349,7 +389,7 @@ test('standalone grace only permits immediate reissue and ends with the confirme
   await login(page, '/host')
   await page.setViewportSize({width: 375, height: 720})
   await page.getByText('宽限剩余 01:59').waitFor()
-  await page.getByRole('button', {name: '替换并下载', exact: true}).click()
+  await page.getByRole('row').filter({hasText: 'standalone-node'}).getByRole('button', {name: '重新生成节点程序', exact: true}).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText(/下载丢失.*当前和上一版.*立即失效/).waitFor()
   assert.equal(await dialog.getByRole('radio').count(), 0)
@@ -385,7 +425,7 @@ test('standalone grace expires locally without a mutation and is admin-only', as
       await end.waitFor({state: 'detached'})
       assert.equal(requests.some(r => r.url().includes('/end-grace/')), false)
     } else {
-      assert.equal(await page.getByText(/宽限剩余|提前结束|替换并下载/).count(), 0)
+      assert.equal(await page.getByText(/宽限剩余|提前结束|重新生成节点程序/).count(), 0)
     }
   }
 })
@@ -553,6 +593,24 @@ test('admin navigation opens settings, user and host forms and logs out', async 
   await page.getByRole('menuitem', {name: '退出'}).click()
   await page.getByRole('heading', {name: '用户登录'}).waitFor()
   assert.equal(await page.evaluate(() => localStorage.getItem('token')), null)
+})
+
+test('task command shows Unicode count and blocks a 2001-character edit', async t => {
+  const {page, requests} = await open(t)
+  await login(page, '/task/edit/2')
+  const input = page.getByPlaceholder('请输入shell命令')
+  await input.waitFor()
+  const limit = '中🚀'.repeat(1000)
+  await input.fill(limit + 'a')
+  await page.getByText('2001 / 2000 字符').waitFor()
+  await page.getByRole('button', {name: '保存', exact: true}).click()
+  await page.getByText('命令长度不能超过 2000 个字符').waitFor()
+  assert.equal(requests.some(req => req.url().endsWith('/task/store')), false)
+  await input.fill(limit)
+  await page.getByText('2000 / 2000 字符').waitFor()
+  const save = page.waitForRequest('**/api/task/store')
+  await page.getByRole('button', {name: '保存', exact: true}).click()
+  assert.equal(new URLSearchParams((await save).postData()).get('command'), limit)
 })
 
 test('task edit preserves selected hosts and numeric form values', async t => {

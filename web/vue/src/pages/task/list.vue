@@ -292,8 +292,8 @@ export default {
     },
     runTask (item) {
       this.$appConfirm(() => {
-        taskService.run(item.id, () => {
-          this.$message.success('任务已开始执行')
+        taskService.run(item.id, (data, code, message) => {
+          this.$message.success(message || '任务已受理')
         })
       }, true)
     },

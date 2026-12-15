@@ -109,6 +109,7 @@ func Register(m *macaron.Macaron) {
 		m.Post("/create-bundle", audit.Attachment("create_bundle", "host", host.CreatedBundleID), host.CreateBundle)
 		m.Post("/create-standalone", audit.Attachment("create_standalone", "host", host.CreatedBundleID), host.CreateStandalone)
 		m.Post("/replace-standalone/:id", audit.Attachment("replace_standalone", "host", audit.PathID), host.ReplaceStandalone)
+		m.Post("/regenerate-program/:id", audit.Attachment("regenerate_program", "host", audit.PathID), host.RegenerateProgram)
 		m.Post("/end-grace/:id", audit.Record("end_grace", "host", audit.PathID), host.EndGrace)
 		m.Get("", host.Index)
 		m.Get("/all", host.All)

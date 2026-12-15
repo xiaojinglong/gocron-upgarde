@@ -118,6 +118,9 @@
                 :placeholder="commandPlaceholder"
                 v-model="form.command">
               </el-input>
+              <span class="command-count" :class="{'command-count-over': commandLength > commandMax}">
+                {{ commandLength }} / {{ commandMax }} 字符
+              </span>
             </el-form-item>
           </el-col>
         </el-row>
@@ -156,9 +159,9 @@
         </el-row>
         <el-row>
         <el-col :span="12">
-          <el-form-item label="记录执行详情">
+          <el-form-item label="记录执行日志">
             <el-switch v-model="form.disable_execution_log" :active-value="false" :inactive-value="true" />
-            <span style="margin-left: 8px">关闭后不保存命令和输出，仍保留状态与耗时。</span>
+            <span style="margin-left: 8px">关闭后手动、定时和依赖执行均不新增任务日志，不计入执行统计；历史日志保留。</span>
           </el-form-item>
           <el-form-item label="任务失败重试次数" prop="retry_times">
             <el-input v-model.number.trim="form.retry_times"
@@ -285,6 +288,7 @@ export default {
         retry_interval: 0,
         remark: ''
       },
+      commandMax: 2000,
       formRules: {
         name: [
           {required: true, message: '请输入任务名称', trigger: 'blur'}
@@ -293,7 +297,8 @@ export default {
           {required: true, message: '请输入crontab表达式', trigger: 'blur'}
         ],
         command: [
-          {required: true, message: '请输入命令', trigger: 'blur'}
+          {required: true, message: '请输入命令', trigger: 'blur'},
+          {validator: (_rule, value) => Array.from(value || '').length <= 2000, message: '命令长度不能超过 2000 个字符', trigger: ['blur', 'change']}
         ],
         timeout: [
           {type: 'number', required: true, message: '请输入有效的任务超时时间', trigger: 'blur'}
@@ -399,6 +404,7 @@ export default {
     }
   },
   computed: {
+    commandLength () { return Array.from(this.form.command || '').length },
     commandPlaceholder () {
       if (this.form.protocol === 1) {
         return '请输入URL地址'
@@ -519,3 +525,8 @@ export default {
   }
 }
 </script>
+
+<style scoped>
+.command-count { width: 100%; text-align: right; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+.command-count-over { color: var(--el-color-danger); }
+</style>

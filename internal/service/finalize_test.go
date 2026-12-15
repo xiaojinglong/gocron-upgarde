@@ -60,9 +60,14 @@ func TestFinalizationPersistsOutcomeAndOneNotification(t *testing.T) {
 		t.Fatalf("recording compact outcome: changed=%v err=%v", changed, err)
 	}
 	log = models.TaskLog{}
-	if ok, err := db.ID(id).Get(&log); err != nil || !ok || log.Status != models.Finish || !log.DetailsOmitted || log.Command != "" || log.Result != "" {
-		t.Fatalf("compact record leaked details or lost status: %+v err=%v", log, err)
+	if ok, err := db.ID(id).Get(&log); err != nil || ok {
+		t.Fatalf("logging disabled but task_log row persisted: found=%v err=%v", ok, err)
 	}
+	var delivery models.NotificationOutbox
+	if ok, err := db.Where("task_log_id = ?", id).Get(&delivery); err != nil || !ok || strings.Contains(delivery.Payload, "fixture private output") {
+		t.Fatalf("expected notification with redacted output, found=%v err=%v", ok, err)
+	}
+	task.DisableExecutionLog = false
 	task.NotifyType, task.NotifyReceiverId = 0, "7"
 	id, err = createTaskLog(task, models.Running)
 	if err != nil || id == 0 {

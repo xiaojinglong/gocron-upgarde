@@ -18,3 +18,14 @@ func TestResponseOutputIsBounded(t *testing.T) {
 		t.Fatalf("unexpected response: status %d, bytes %d", got.StatusCode, len(got.Body))
 	}
 }
+
+func TestRequestTimeoutExplainsDeadlineWithoutURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	got := Get(server.URL+"/?token=private", 1)
+	if got.StatusCode != 0 || !strings.Contains(got.Body, "超时") || !strings.Contains(got.Body, "1 秒") || strings.Contains(got.Body, "private") {
+		t.Fatal("timeout must identify the limit and omit URL credentials")
+	}
+}

@@ -72,8 +72,7 @@
             <el-row class="host-actions">
               <el-button type="primary" @click="toEdit(scope.row)">编辑</el-button>
               <el-button type="info" @click="ping(scope.row)">测试连接</el-button>
-              <el-button v-if="scope.row.standalone_platform" type="warning" :disabled="actionBusy" @click="openStandalone(scope.row)">替换并下载</el-button>
-              <el-button v-else type="warning" :disabled="actionBusy" @click="rotateKey(scope.row)">{{ scope.row.has_pending_node_key_rotation ? '继续轮换' : scope.row.has_node_key ? '在线轮换密钥' : '签发密钥' }}</el-button>
+              <el-button type="warning" :disabled="actionBusy" @click="scope.row.standalone_platform ? openStandalone(scope.row) : openRegenerate(scope.row)">重新生成节点程序</el-button>
               <el-button type="danger" :disabled="standalone?.node.id === scope.row.id" @click="remove(scope.row)">删除</el-button>
             </el-row>
             <div v-if="inGrace(scope.row)" class="grace-status">
@@ -83,9 +82,10 @@
           </template>
         </el-table-column>
       </el-table>
-      <node-key-dialog :issue="issuedKey" @dismiss="issuedKey = null" />
       <standalone-dialog v-if="isAdmin && standalone" v-bind="standalone" :busy="submitting"
         @dismiss="dismissStandalone" @confirm="submitStandalone" />
+      <regenerate-dialog v-if="isAdmin && regenerate" :node="regenerate" :busy="submitting"
+        @dismiss="dismissRegenerate" @confirm="submitRegenerate" />
     </el-main>
   </el-container>
 </template>
@@ -94,24 +94,23 @@
 import hostService from '../../api/host'
 import listSearch from '../../utils/listSearch'
 import { downloadNode, linuxPlatforms } from '../../utils/nodeDownload'
-import NodeKeyDialog from './nodeKeyDialog.vue'
 import StandaloneDialog from './standaloneDialog.vue'
+import RegenerateDialog from './regenerateDialog.vue'
 export default {
   name: 'host-list',
-  components: {NodeKeyDialog, StandaloneDialog},
+  components: {StandaloneDialog, RegenerateDialog},
   mixins: [listSearch({id: String, name: String})],
   data () {
     return {
       hosts: [],
       hostTotal: 0,
-      rotating: false,
       standalone: null,
+      regenerate: null,
       submitting: false,
       serverNow: 0,
       graceTimer: null,
       listVersion: 0,
       linuxPlatforms,
-      issuedKey: null,
       searchParams: {
         page_size: 20,
         page: 1,
@@ -122,7 +121,7 @@ export default {
   },
   computed: {
     isAdmin () { return Boolean(this.$store.getters.user.isAdmin) },
-    actionBusy () { return this.rotating || Boolean(this.standalone || this.issuedKey) }
+    actionBusy () { return Boolean(this.standalone || this.regenerate) }
   },
   beforeUnmount () {
     this.listVersion++
@@ -168,29 +167,41 @@ export default {
         this.$message.success('连接成功')
       })
     },
-    async rotateKey (item) {
-      if (this.actionBusy) {
-        return
-      }
-      this.rotating = true
-      try {
-        await this.$confirm(
-          item.has_node_key ? '后台会与在线节点协商新密钥，无需手动改文件或重启。节点离线时可以稍后继续。' : '为此节点签发初始密钥？密钥仅显示一次。',
-          item.has_node_key ? '在线轮换节点密钥' : '签发节点密钥', {type: 'warning', confirmButtonText: item.has_node_key ? '确认轮换' : '签发', cancelButtonText: '取消'})
-        await hostService.rotateKey(item.id, (data) => {
-          if (data?.node_key) this.issuedKey = data
-          else this.$message.success('节点密钥已在线轮换')
-        })
-      } catch {
-        // The confirmation dialog was dismissed.
-      } finally {
-        this.rotating = false
-        this.search()
-      }
-    },
     openStandalone (node, ending = false) {
       if (!this.isAdmin || this.actionBusy || !Object.hasOwn(linuxPlatforms, node.standalone_platform)) return
       this.standalone = {node, ending, reissue: !ending && this.inGrace(node)}
+    },
+    openRegenerate (node) {
+      if (!this.isAdmin || this.actionBusy || !node || node.standalone_platform) return
+      this.regenerate = node
+    },
+    dismissRegenerate () {
+      if (!this.submitting) this.regenerate = null
+    },
+    async submitRegenerate ({platform, minutes}) {
+      if (!this.isAdmin || this.submitting || !this.regenerate) return
+      const node = this.regenerate
+      if (!this.hosts.includes(node) || node.standalone_platform) {
+        this.$message.warning('节点状态已变化，请重新确认。')
+        this.regenerate = null
+        return
+      }
+      this.submitting = true
+      try {
+        const result = await hostService.regenerateProgram(node.id, platform, minutes)
+        if (result.blob) {
+          downloadNode(result, platform)
+          this.$message.success('请使用下载的新程序替换旧节点并重新启动。')
+        } else if (!result.redirected) {
+          this.$message.error(result.error)
+        }
+      } catch {
+        this.$message.error('未能获取新节点程序，请检查节点状态和浏览器下载记录后再决定是否重试。')
+      } finally {
+        if (this.$route.name === this.listSearchRoute) await this.search()
+        this.submitting = false
+        this.regenerate = null
+      }
     },
     dismissStandalone () {
       if (!this.submitting) this.standalone = null

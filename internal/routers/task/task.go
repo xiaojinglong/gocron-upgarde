@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ouqiang/goutil"
 
@@ -26,7 +27,7 @@ type TaskForm struct {
 	Name                string `binding:"Required;MaxSize(32)"`
 	Spec                string
 	Protocol            models.TaskProtocol   `binding:"In(1,2)"`
-	Command             string                `binding:"Required;MaxSize(256)"`
+	Command             string                `binding:"Required"`
 	HttpMethod          models.TaskHTTPMethod `binding:"In(1,2)"`
 	Timeout             int                   `binding:"Range(0,86400)"`
 	Multi               int8                  `binding:"In(1,2)"`
@@ -96,9 +97,12 @@ func Detail(ctx *macaron.Context) string {
 
 // 保存任务  todo 拆分为多个方法
 func Store(ctx *macaron.Context, form TaskForm) string {
+	json := utils.JsonResponse{}
+	if utf8.RuneCountInString(form.Command) > models.MaxTaskCommandLength {
+		return json.CommonFailure("命令长度不能超过 2000 个字符")
+	}
 	base.ScheduleMutation.Lock()
 	defer base.ScheduleMutation.Unlock()
-	json := utils.JsonResponse{}
 	taskModel := models.Task{}
 	var id = form.Id
 	nameExists, err := taskModel.NameExist(form.Name, form.Id)
@@ -250,6 +254,9 @@ func Run(ctx *macaron.Context) string {
 		return json.CommonFailure(err.Error())
 	}
 
+	if task.DisableExecutionLog {
+		return json.Success("任务已受理，已关闭执行日志，本次不新增日志", nil)
+	}
 	return json.Success("任务已受理，请到任务日志中查看执行结果", nil)
 }
 

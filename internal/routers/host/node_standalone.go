@@ -155,6 +155,74 @@ func ReplaceStandalone(ctx *macaron.Context) {
 	writeStandaloneDownload(ctx, int16(id), platform, program)
 }
 
+// RegenerateProgram converts an ordinary node to a downloaded
+// single-file program with an optional grace period for its previous key.
+func RegenerateProgram(ctx *macaron.Context) {
+	if !authorizeStandaloneDownload(ctx) {
+		return
+	}
+	id, err := strconv.ParseInt(ctx.Params(":id"), 10, 16)
+	if err != nil || id <= 0 {
+		bundleFailure(ctx, http.StatusBadRequest, "无效的节点 ID")
+		return
+	}
+	secret, builder, ok := standaloneBuildConfig(ctx)
+	if !ok || !claimStandaloneBuild(ctx) {
+		return
+	}
+	defer func() { <-bundleBuildSlot }()
+	ctx.Req.Request.Body = http.MaxBytesReader(ctx.Resp, ctx.Req.Request.Body, 8<<10)
+	if err := ctx.Req.ParseForm(); err != nil {
+		bundleFailure(ctx, http.StatusBadRequest, "无效的节点参数")
+		return
+	}
+	platform := ctx.Req.PostForm.Get("platform")
+	if bundleMachine(platform) == elf.EM_NONE {
+		bundleFailure(ctx, http.StatusBadRequest, "请选择有效的 Linux 平台")
+		return
+	}
+	minutes, supplied := ctx.Req.PostForm["grace_minutes"]
+	if supplied && (len(minutes) != 1 || (minutes[0] != "60" && minutes[0] != "0")) {
+		bundleFailure(ctx, http.StatusBadRequest, "过渡期仅支持 60 分钟或立即失效")
+		return
+	}
+	immediate := supplied && minutes[0] == "0"
+	state, err := models.GetRegeneratableHost(int(id))
+	if err != nil {
+		standaloneFailure(ctx, err)
+		return
+	}
+	address, port := state.Endpoint()
+	if !validBundleTarget(address) || port < 1 || port > 65535 {
+		bundleFailure(ctx, http.StatusBadRequest, "请先修改节点，填写有效的主机名和端口")
+		return
+	}
+	credentials, err := prepareBundleTLS(time.Now(), address)
+	if err != nil {
+		standaloneTLSFailure(ctx)
+		return
+	}
+	defer clear(credentials.keyPEM)
+	var key [32]byte
+	defer clear(key[:])
+	if _, err := rand.Read(key[:]); err != nil {
+		bundleFailure(ctx, http.StatusInternalServerError, "节点密钥生成失败")
+		return
+	}
+	requestCtx := ctx.Req.Request.Context()
+	var program []byte
+	defer func() { clear(program) }()
+	err = state.RegenerateProgramWithGrace(requestCtx, secret, key, leafFingerprint(credentials.certPEM), platform, immediate, func() error {
+		program, err = buildStandaloneProgram(requestCtx, builder, platform, int16(id), port, key, credentials)
+		return err
+	})
+	if err != nil {
+		standaloneFailure(ctx, err)
+		return
+	}
+	writeStandaloneDownload(ctx, int16(id), platform, program)
+}
+
 func leafFingerprint(certPEM []byte) string {
 	block, _ := pem.Decode(certPEM)
 	if block == nil || block.Type != "CERTIFICATE" {
@@ -233,10 +301,12 @@ func standaloneFailure(ctx *macaron.Context, err error) {
 		bundleFailure(ctx, http.StatusNotFound, "主机不存在")
 	case errors.Is(err, models.ErrNotStandaloneHost):
 		bundleFailure(ctx, http.StatusConflict, "仅独立节点支持替换并下载程序")
+	case errors.Is(err, models.ErrProgramAlreadyStandalone):
+		bundleFailure(ctx, http.StatusConflict, "该节点已转为单文件节点，请刷新列表后重试")
 	case errors.Is(err, models.ErrStandaloneGraceActive):
 		bundleFailure(ctx, http.StatusConflict, "正在过渡中，请先结束过渡期或选择立即失效")
 	case errors.Is(err, models.ErrHostNodeKeyRotationConflict):
-		bundleFailure(ctx, http.StatusConflict, "节点密钥状态已变化，请刷新后重试")
+		bundleFailure(ctx, http.StatusConflict, "节点状态已变化，或旧轮换仍未完成。请刷新；待轮换节点须选择立即失效。")
 	default:
 		bundleFailure(ctx, http.StatusInternalServerError, "无法保存独立节点身份")
 	}

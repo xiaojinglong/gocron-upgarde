@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -378,13 +380,21 @@ func taskLogHostname(hosts []models.TaskHostDetail) string {
 
 // 创建任务日志
 func createTaskLog(taskModel models.Task, status models.Status) (int64, error) {
+	if taskModel.DisableExecutionLog {
+		// Signed RPC and the notification outbox still need a positive run ID.
+		// Reserve the high range for ephemeral IDs, not auto-increment rows.
+		var buf [8]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return 0, err
+		}
+		return int64(binary.BigEndian.Uint64(buf[:])&((1<<62)-1)) | (1 << 62), nil
+	}
 	taskLogModel := new(models.TaskLog)
 	taskLogModel.TaskId = taskModel.Id
 	taskLogModel.Name = taskModel.Name
 	taskLogModel.Spec = taskModel.Spec
 	taskLogModel.Protocol = taskModel.Protocol
-	taskLogModel.Command = executionLogText(taskModel, taskModel.Command)
-	taskLogModel.DetailsOmitted = taskModel.DisableExecutionLog
+	taskLogModel.Command = taskModel.Command
 	taskLogModel.Timeout = taskModel.Timeout
 	if taskModel.Protocol == models.TaskRPC {
 		taskLogModel.Hostname = taskLogHostname(taskModel.Hosts)
@@ -414,7 +424,9 @@ func executeScheduledRun(ctx context.Context, taskModel models.Task, handler Han
 		ctx, finish = registerShellRun(ctx, taskModel.Id, taskLogID)
 		defer finish()
 	}
-	logger.Infof("开始执行任务#任务ID-%d#运行ID-%d", taskModel.Id, taskLogID)
+	if !taskModel.DisableExecutionLog {
+		logger.Infof("开始执行任务#任务ID-%d#运行ID-%d", taskModel.Id, taskLogID)
+	}
 	taskResult := execJobContext(ctx, handler, taskModel, taskLogID)
 	if epochCtx.Err() != nil {
 		// The next lease owner will reconcile this ambiguous outcome. A manual
@@ -422,7 +434,9 @@ func executeScheduledRun(ctx context.Context, taskModel models.Task, handler Han
 		return
 	}
 	afterExecJob(taskModel, taskResult, taskLogID)
-	logger.Infof("任务执行结束#任务ID-%d#运行ID-%d#失败-%t", taskModel.Id, taskLogID, taskResult.Err != nil)
+	if !taskModel.DisableExecutionLog {
+		logger.Infof("任务执行结束#任务ID-%d#运行ID-%d#失败-%t", taskModel.Id, taskLogID, taskResult.Err != nil)
+	}
 }
 
 func createHandler(taskModel models.Task) Handler {

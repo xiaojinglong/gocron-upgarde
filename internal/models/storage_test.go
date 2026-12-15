@@ -2,6 +2,7 @@ package models
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/go-xorm/core"
@@ -30,6 +31,53 @@ func storageTestDB(t *testing.T) *xorm.Engine {
 		engine.Close()
 	})
 	return engine
+}
+
+func TestCommandColumnsSupport2000Characters(t *testing.T) {
+	db := storageTestDB(t)
+	if err := db.Sync2(&Task{}, &TaskLog{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.DropTables(&TaskLog{}, &Task{}) })
+	for _, table := range []any{&Task{}, &TaskLog{}} {
+		name := db.TableName(table)
+		_, cols, err := db.Dialect().GetColumns(name)
+		if err != nil || cols["command"] == nil || cols["command"].Length != 2000 {
+			t.Fatalf("%s: expected command VARCHAR(2000), got %v", name, err)
+		}
+		ddl := " MODIFY COLUMN command VARCHAR(256) NOT NULL"
+		if db.Dialect().DBType() == core.POSTGRES {
+			ddl = " ALTER COLUMN command TYPE VARCHAR(256)"
+		}
+		if _, err := db.Exec("ALTER TABLE " + db.Quote(name) + ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task := Task{Name: "legacy", Command: "echo old", Spec: "0 * * * * *", Protocol: TaskRPC}
+	if _, err := db.Insert(&task); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := new(Migration).EnsureExecutionLogSchema(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var existing Task
+	if ok, err := db.ID(task.Id).Get(&existing); err != nil || !ok || existing.Command != task.Command {
+		t.Fatal("legacy command was lost")
+	}
+	command := strings.Repeat("中🚀", 1000)
+	if _, err := db.ID(task.Id).Cols("command").Update(&Task{Command: command}); err != nil {
+		t.Fatal(err)
+	}
+	log := TaskLog{Name: "long", Command: command}
+	if _, err := db.Insert(&log); err != nil {
+		t.Fatal(err)
+	}
+	var saved TaskLog
+	if ok, err := db.ID(log.Id).Get(&saved); err != nil || !ok || saved.Command != command {
+		t.Fatal("log command was truncated")
+	}
 }
 
 func TestExecutionLogSchemaUpgradeIsIdempotent(t *testing.T) {

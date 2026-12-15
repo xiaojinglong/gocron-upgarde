@@ -39,7 +39,8 @@ func TestStandaloneRejectsNonAdminBeforeBuild(t *testing.T) {
 		})
 		server.Post("/create-standalone", CreateStandalone)
 		server.Post("/replace-standalone/:id", ReplaceStandalone)
-		for _, p := range []string{"/create-standalone", "/replace-standalone/1"} {
+		server.Post("/regenerate-program/:id", RegenerateProgram)
+		for _, p := range []string{"/create-standalone", "/replace-standalone/1", "/regenerate-program/1"} {
 			w := httptest.NewRecorder()
 			server.ServeHTTP(w, httptest.NewRequest(http.MethodPost, p, nil))
 			if w.Code != http.StatusForbidden || w.Header().Get("Cache-Control") != "no-store" {

@@ -30,6 +30,10 @@ export default {
     return httpClient.postDownload(`/host/replace-standalone/${id}`, {grace_minutes: minutes}, 'application/octet-stream')
   },
 
+  regenerateProgram (id, platform, minutes) {
+    return httpClient.postDownload(`/host/regenerate-program/${id}`, {platform, grace_minutes: minutes}, 'application/octet-stream')
+  },
+
   endGrace (id, generation) {
     return httpClient.post(`/host/end-grace/${id}`, {generation})
   },

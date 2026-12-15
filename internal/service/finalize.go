@@ -22,6 +22,18 @@ func afterExecJob(task models.Task, result TaskResult, runID int64) {
 }
 
 func persistOutcome(task models.Task, result TaskResult, runID int64) (bool, error) {
+	if task.DisableExecutionLog {
+		// No task_log row exists. Still deliver configured notifications and
+		// allow afterExecJob to schedule dependencies when finalization succeeds.
+		msg := notificationMessage(task, result)
+		if msg == nil {
+			return true, nil
+		}
+		_, err := models.Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+			return nil, notify.Enqueue(session, runID, msg)
+		})
+		return err == nil, err
+	}
 	status := models.Finish
 	if result.Err != nil {
 		status = models.Failure

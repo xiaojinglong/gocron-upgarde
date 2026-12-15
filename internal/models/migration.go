@@ -36,6 +36,9 @@ func (m *Migration) InstallWithEngine(engine *xorm.Engine) error {
 	if err := engine.Sync(&TaskLog{}); err != nil {
 		return err
 	}
+	if err := ensureTaskCommandLength(engine); err != nil {
+		return err
+	}
 	if err := m.EnsureDashboardIndex(engine); err != nil {
 		return err
 	}
@@ -50,7 +53,41 @@ func (m *Migration) EnsureExecutionLogSchema(engine *xorm.Engine) error {
 	if err := addMigrationColumn(engine, &Task{}, "disable_execution_log", "BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
 		return err
 	}
-	return addMigrationColumn(engine, &TaskLog{}, "details_omitted", "BOOLEAN NOT NULL DEFAULT FALSE")
+	if err := addMigrationColumn(engine, &TaskLog{}, "details_omitted", "BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
+		return err
+	}
+	return ensureTaskCommandLength(engine)
+}
+
+// Widen legacy varchar columns without shrinking larger or unbounded columns.
+func ensureTaskCommandLength(engine *xorm.Engine) error {
+	for _, model := range []any{&Task{}, &TaskLog{}} {
+		name := engine.TableName(model)
+		_, columns, err := engine.Dialect().GetColumns(name)
+		if err != nil {
+			return err
+		}
+		col := columns["command"]
+		if col == nil {
+			return fmt.Errorf("missing command column in %s", name)
+		}
+		if col.Length <= 0 || col.Length >= MaxTaskCommandLength || !strings.EqualFold(col.SQLType.Name, core.Varchar) {
+			continue
+		}
+		var change string
+		switch engine.Dialect().DBType() {
+		case core.MYSQL:
+			change = "MODIFY COLUMN command VARCHAR(%d) NOT NULL"
+		case core.POSTGRES:
+			change = "ALTER COLUMN command TYPE VARCHAR(%d)"
+		default:
+			return fmt.Errorf("unsupported database dialect: %s", engine.Dialect().DBType())
+		}
+		if _, err := engine.Exec("ALTER TABLE " + engine.Quote(name) + " " + fmt.Sprintf(change, MaxTaskCommandLength)); err != nil {
+			return fmt.Errorf("widen %s.command: %w", name, err)
+		}
+	}
+	return nil
 }
 
 func seedNotificationSettings(engine *xorm.Engine) error {
