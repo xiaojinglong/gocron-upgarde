@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	macaron "gopkg.in/macaron.v1"
-
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/go-xorm/core"
 	"github.com/go-xorm/xorm"
@@ -72,30 +70,33 @@ func (model *BaseModel) pageLimitOffset() int {
 
 // 创建Db
 func CreateDb() *xorm.Engine {
-	dsn := getDbEngineDSN(app.Setting)
-	engine, err := xorm.NewEngine(app.Setting.Db.Engine, dsn)
+	engine, err := OpenDb(app.Setting)
 	if err != nil {
 		logger.Fatal("创建xorm引擎失败", err)
 	}
-	engine.SetMaxIdleConns(app.Setting.Db.MaxIdleConns)
-	engine.SetMaxOpenConns(app.Setting.Db.MaxOpenConns)
-	engine.SetConnMaxLifetime(dbMaxLiftTime)
-
-	if app.Setting.Db.Prefix != "" {
-		// 设置表前缀
-		TablePrefix = app.Setting.Db.Prefix
-		mapper := core.NewPrefixMapper(core.SnakeMapper{}, app.Setting.Db.Prefix)
-		engine.SetTableMapper(mapper)
-	}
-	// 本地环境开启日志
-	if macaron.Env == macaron.DEV {
-		engine.ShowSQL(true)
-		engine.Logger().SetLevel(core.LOG_DEBUG)
-	}
+	TablePrefix = app.Setting.Db.Prefix
 
 	go keepDbAlived(engine)
 
 	return engine
+}
+
+// OpenDb creates a configured engine without changing global model state or
+// starting the background keep-alive loop. Callers may publish it as Db only
+// after schema installation succeeds.
+func OpenDb(config *setting.Setting) (*xorm.Engine, error) {
+	dsn := getDbEngineDSN(config)
+	engine, err := xorm.NewEngine(config.Db.Engine, dsn)
+	if err != nil {
+		return nil, err
+	}
+	engine.SetMaxIdleConns(config.Db.MaxIdleConns)
+	engine.SetMaxOpenConns(config.Db.MaxOpenConns)
+	engine.SetConnMaxLifetime(dbMaxLiftTime)
+	if config.Db.Prefix != "" {
+		engine.SetTableMapper(core.NewPrefixMapper(core.SnakeMapper{}, config.Db.Prefix))
+	}
+	return engine, nil
 }
 
 // 创建临时数据库连接
@@ -111,13 +112,14 @@ func getDbEngineDSN(setting *setting.Setting) string {
 	dsn := ""
 	switch engine {
 	case "mysql":
-		dsn = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=%s&allowNativePasswords=true",
+		// Xorm also takes the default charset for new tables from this DSN.
+		// Never inherit a MySQL 5.7 server's latin1 default or legacy utf8mb3.
+		dsn = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&allowNativePasswords=true",
 			setting.Db.User,
 			setting.Db.Password,
 			setting.Db.Host,
 			setting.Db.Port,
-			setting.Db.Database,
-			setting.Db.Charset)
+			setting.Db.Database)
 	case "postgres":
 		dsn = fmt.Sprintf("user=%s password=%s host=%s port=%d dbname=%s sslmode=disable",
 			setting.Db.User,

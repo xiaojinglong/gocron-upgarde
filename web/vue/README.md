@@ -2,20 +2,19 @@
 
 > 定时任务管理系统
 
-## Build Setup
+## Development and production build
 
-``` bash
-# install dependencies
-yarn install
+Use Node.js 24 and npm. This frontend uses Vue 3, Element Plus, and Vite.
 
-# serve with hot reload at localhost:8080
-yarn run dev
-
-# build for production with minification
-yarn run build
-
-# build for production and view the bundle analyzer report
-yarn run build --report
+```sh
+npm ci
+npm run dev      # http://localhost:8080; forwards /api to Go on port 5920
+npm run build    # emits dist/index.html and dist/static/
+npm test         # verifies the production asset mount
 ```
 
-For a detailed explanation on how things work, check out the [guide](http://vuejs-templates.github.io/webpack/) and [docs for vue-loader](http://vuejs.github.io/vue-loader).
+The Go scheduler serves the compiled `index.html` at `/` and the bundled assets at `/public/static/`. Routes use URL hashes and API requests go to `/api` on the same origin. Serve the built app through Go rather than opening `dist/index.html` directly.
+
+## Browser smoke tests
+
+Set `GOCRON_BROWSER_PATH` to the path to an existing Chrome or Chromium executable, or install Playwright Chromium with `npx playwright-core install chromium`. Then run `npm run test:browser`. It serves the production bundle over HTTP and uses fixtures for API responses; no application database or Go server is needed.

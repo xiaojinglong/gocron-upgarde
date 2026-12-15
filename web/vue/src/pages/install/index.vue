@@ -3,6 +3,8 @@
     <el-main>
       <el-form ref="form" :model="form" :rules="formRules" label-width="100px" style="width: 700px;">
         <h3>数据库配置</h3>
+        <p>请先创建数据库。已有其他业务表时，可填写独立表前缀，例如 gc_。</p>
+        <el-alert v-if="installError" title="安装未完成" :description="installError" type="error" show-icon :closable="false" style="margin-bottom: 16px" />
         <el-form-item label="数据库选择" prop="db_type">
           <el-select v-model.trim="form.db_type" @change="update_port">
             <el-option
@@ -75,7 +77,7 @@
           </el-col>
         </el-row>
         <el-form-item>
-          <el-button type="primary" @click="submit()">安装</el-button>
+          <el-button type="primary" :loading="saving" @click="submit()">安装</el-button>
         </el-form-item>
       </el-form>
     </el-main>
@@ -88,6 +90,8 @@ export default {
   name: 'index',
   data () {
     return {
+      saving: false,
+      installError: '',
       form: {
         db_type: 'mysql',
         db_host: '127.0.0.1',
@@ -153,10 +157,7 @@ export default {
   },
   methods: {
     update_port (dbType) {
-      console.log(dbType)
-      console.log(this.default_ports[dbType])
       this.form['db_port'] = this.default_ports[dbType]
-      console.log(this.form['db_port'])
     },
     submit () {
       this.$refs['form'].validate((valid) => {
@@ -166,10 +167,23 @@ export default {
         this.save()
       })
     },
-    save () {
-      installService.store(this.form, () => {
+    async save () {
+      if (this.saving) return
+      this.saving = true
+      this.installError = ''
+      try {
+        const result = await installService.store(this.form)
+        if (result?.code !== 0) {
+          this.installError = result?.message || '请检查安装配置后重试。'
+          return
+        }
         this.$router.push('/')
-      })
+      } catch {
+        this.installError = '未收到安装结果，请检查服务状态并刷新页面确认是否已安装，不要删除数据库。'
+      } finally {
+        this.saving = false
+        if (this.installError) this.$nextTick(() => this.$el.querySelector('.el-alert')?.scrollIntoView({block: 'nearest'}))
+      }
     }
   }
 }

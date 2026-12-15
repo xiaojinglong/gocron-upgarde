@@ -1,38 +1,99 @@
-apiVersion: extensions/v1beta1
-kind: DaemonSet
+apiVersion: v1
+kind: Service
 metadata:
   name: gocron-agent
-  namespace: kube-system
 spec:
   selector:
+    app: gocron-agent
+  ports:
+    - {name: grpc, port: 5921, targetPort: grpc}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gocron-agent
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
     matchLabels:
-      daemon: gocron-agent
+      app: gocron-agent
   template:
     metadata:
       labels:
-        daemon: gocron-agent
-      name: gocron-agent
+        app: gocron-agent
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: prepare-node-state
+          image: gocron-upgrade-local:node
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              dir=/app/node-state/private
+              mkdir -p "$dir"
+              chmod 0700 "$dir"
+              if [ -f "$dir/rotation.json" ]; then chmod 0600 "$dir/rotation.json"; fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: node-state, mountPath: /app/node-state}
       containers:
-      - name: gocron-agent
-        image: crontab-agent:0.5
-        imagePullPolicy: IfNotPresent
-        ports:
-        - containerPort: 5921
-          hostPort: 5921
-          name: gocron-agent
-          protocol: TCP
-        resources: {}
-        terminationMessagePath: /dev/termination-log
-        terminationMessagePolicy: File
-        volumeMounts:
-        - mountPath: /var/log
-          name: syslog
-      hostNetwork: true
-      hostPID: true
-      restartPolicy: Always
+        - name: node
+          image: gocron-upgrade-local:node
+          args: ['-enable-tls', '-ca-file', '/tls/ca.pem', '-cert-file', '/tls/cert.pem', '-key-file', '/tls/key.pem']
+          env:
+            - {name: GOCRON_NODE_ID_FILE, value: /signing/signing-node-id}
+            - {name: GOCRON_NODE_KEY_FILE, value: /signing/signing-key}
+            - {name: GOCRON_NODE_ROTATION_STATE_FILE, value: /app/node-state/private/rotation.json}
+          ports:
+            - {name: grpc, containerPort: 5921}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            tcpSocket: {port: grpc}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: signing, mountPath: /signing, readOnly: true}
+            - {name: node-state, mountPath: /app/node-state}
       volumes:
-      - hostPath:
-          path: /var/log
-          type: Directory
-        name: syslog
+        - name: tls
+          secret: {secretName: gocron-node-tls}
+        - name: signing
+          secret: {secretName: gocron-node-signing, defaultMode: 0440}
+        - name: node-state
+          persistentVolumeClaim: {claimName: gocron-agent-state}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gocron-agent-state
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 100Mi}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gocron-agent-ingress
+spec:
+  podSelector:
+    matchLabels: {app: gocron-agent}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app: gocron}
+      ports:
+        - {protocol: TCP, port: 5921}

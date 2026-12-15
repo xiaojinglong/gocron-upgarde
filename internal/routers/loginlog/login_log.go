@@ -2,7 +2,6 @@ package loginlog
 
 import (
 	"github.com/ouqiang/gocron/internal/models"
-	"github.com/ouqiang/gocron/internal/modules/logger"
 	"github.com/ouqiang/gocron/internal/modules/utils"
 	"github.com/ouqiang/gocron/internal/routers/base"
 	macaron "gopkg.in/macaron.v1"
@@ -14,11 +13,11 @@ func Index(ctx *macaron.Context) string {
 	base.ParsePageAndPageSize(ctx, params)
 	total, err := loginLogModel.Total()
 	if err != nil {
-		logger.Error(err)
+		return base.ListFailure("login log", err)
 	}
 	loginLogs, err := loginLogModel.List(params)
 	if err != nil {
-		logger.Error(err)
+		return base.ListFailure("login log", err)
 	}
 
 	jsonResp := utils.JsonResponse{}

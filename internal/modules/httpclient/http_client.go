@@ -4,8 +4,9 @@ package httpclient
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"time"
 )
@@ -16,8 +17,14 @@ type ResponseWrapper struct {
 	Header     http.Header
 }
 
+const maxResponseBytes = 1 << 20
+
 func Get(url string, timeout int) ResponseWrapper {
-	req, err := http.NewRequest("GET", url, nil)
+	return GetContext(context.Background(), url, timeout)
+}
+
+func GetContext(ctx context.Context, url string, timeout int) ResponseWrapper {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return createRequestError(err)
 	}
@@ -26,8 +33,12 @@ func Get(url string, timeout int) ResponseWrapper {
 }
 
 func PostParams(url string, params string, timeout int) ResponseWrapper {
+	return PostParamsContext(context.Background(), url, params, timeout)
+}
+
+func PostParamsContext(ctx context.Context, url string, params string, timeout int) ResponseWrapper {
 	buf := bytes.NewBufferString(params)
-	req, err := http.NewRequest("POST", url, buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, buf)
 	if err != nil {
 		return createRequestError(err)
 	}
@@ -60,13 +71,16 @@ func request(req *http.Request, timeout int) ResponseWrapper {
 		return wrapper
 	}
 	defer resp.Body.Close()
-	body, err := ioutil.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		wrapper.Body = fmt.Sprintf("读取HTTP请求返回值失败-%s", err.Error())
 		return wrapper
 	}
 	wrapper.StatusCode = resp.StatusCode
 	wrapper.Body = string(body)
+	if len(body) > maxResponseBytes {
+		wrapper.Body = string(body[:maxResponseBytes]) + "\n[response truncated]"
+	}
 	wrapper.Header = resp.Header
 
 	return wrapper

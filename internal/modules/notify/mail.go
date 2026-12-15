@@ -1,84 +1,92 @@
 package notify
 
 import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-gomail/gomail"
 	"github.com/ouqiang/gocron/internal/models"
-	"github.com/ouqiang/gocron/internal/modules/logger"
-	"github.com/ouqiang/gocron/internal/modules/utils"
 )
 
-// @author qiang.ou<qingqianludao@gmail.com>
-// @date 2017/5/1-00:19
-
-type Mail struct {
+// Leased deliveries require a bounded SMTP attempt. gomail's dial-and-send
+// does not let callers apply a deadline to the whole SMTP session.
+func sendOutboxMail(ctx context.Context, config models.Mail, recipient, body string) (bool, error) {
+	err := sendSMTP(ctx, config, recipient, body)
+	if err == nil {
+		return false, nil
+	}
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		return reply.Code >= 400 && reply.Code < 500, fmt.Errorf("SMTP status %d", reply.Code)
+	}
+	if errors.Is(err, errSMTPRequiresTLS) {
+		return false, errSMTPRequiresTLS
+	}
+	return true, errors.New("SMTP delivery error")
 }
 
-func (mail *Mail) Send(msg Message) {
-	model := new(models.Setting)
-	mailSetting, err := model.Mail()
-	logger.Debugf("%+v", mailSetting)
+var errSMTPRequiresTLS = errors.New("SMTP server does not offer TLS")
+
+func sendSMTP(ctx context.Context, config models.Mail, recipient, body string) error {
+	dialer := net.Dialer{}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(config.Host, strconv.Itoa(config.Port)))
 	if err != nil {
-		logger.Error("#mail#从数据库获取mail配置失败", err)
-		return
+		return err
 	}
-	if mailSetting.Host == "" {
-		logger.Error("#mail#Host为空")
-		return
-	}
-	if mailSetting.Port == 0 {
-		logger.Error("#mail#Port为空")
-		return
-	}
-	if mailSetting.User == "" {
-		logger.Error("#mail#User为空")
-		return
-	}
-	if mailSetting.Password == "" {
-		logger.Error("#mail#Password为空")
-		return
-	}
-	msg["content"] = parseNotifyTemplate(mailSetting.Template, msg)
-	toUsers := mail.getActiveMailUsers(mailSetting, msg)
-	mail.send(mailSetting, toUsers, msg)
-}
-
-func (mail *Mail) send(mailSetting models.Mail, toUsers []string, msg Message) {
-	body := msg["content"].(string)
-	body = strings.Replace(body, "\n", "<br>", -1)
-	gomailMessage := gomail.NewMessage()
-	gomailMessage.SetHeader("From", mailSetting.User)
-	gomailMessage.SetHeader("To", toUsers...)
-	gomailMessage.SetHeader("Subject", "gocron-定时任务通知")
-	gomailMessage.SetBody("text/html", body)
-	mailer := gomail.NewDialer(mailSetting.Host, mailSetting.Port,
-		mailSetting.User, mailSetting.Password)
-	maxTimes := 3
-	i := 0
-	for i < maxTimes {
-		err := mailer.DialAndSend(gomailMessage)
-		if err == nil {
-			break
-		}
-		i += 1
-		time.Sleep(2 * time.Second)
-		if i < maxTimes {
-			logger.Errorf("mail#发送消息失败#%s#消息内容-%s", err.Error(), msg["content"])
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
 		}
 	}
-}
-
-func (mail *Mail) getActiveMailUsers(mailSetting models.Mail, msg Message) []string {
-	taskReceiverIds := strings.Split(msg["task_receiver_id"].(string), ",")
-	users := []string{}
-	for _, v := range mailSetting.MailUsers {
-		if utils.InStringSlice(taskReceiverIds, strconv.Itoa(v.Id)) {
-			users = append(users, v.Email)
+	tlsConfig := &tls.Config{ServerName: config.Host, MinVersion: tls.VersionTLS12}
+	var smtpConn net.Conn = conn
+	if config.Port == 465 {
+		smtpConn = tls.Client(conn, tlsConfig)
+	}
+	client, err := smtp.NewClient(smtpConn, config.Host)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	if config.Port != 465 {
+		if ok, _ := client.Extension("STARTTLS"); !ok {
+			return errSMTPRequiresTLS
+		}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return err
 		}
 	}
-
-	return users
+	if err := client.Auth(smtp.PlainAuth("", config.User, config.Password, config.Host)); err != nil {
+		return err
+	}
+	if err := client.Mail(config.User); err != nil {
+		return err
+	}
+	if err := client.Rcpt(recipient); err != nil {
+		return err
+	}
+	data, err := client.Data()
+	if err != nil {
+		return err
+	}
+	message := gomail.NewMessage()
+	message.SetHeader("From", config.User)
+	message.SetHeader("To", recipient)
+	message.SetHeader("Subject", "gocron-定时任务通知")
+	message.SetBody("text/html", strings.ReplaceAll(body, "\n", "<br>"))
+	if _, err := message.WriteTo(data); err != nil {
+		return err
+	}
+	// DATA acknowledgment defines success; failing QUIT must not cause a duplicate.
+	return data.Close()
 }

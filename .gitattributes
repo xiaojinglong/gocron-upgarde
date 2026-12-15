@@ -1,3 +1,12 @@
 *.js linguist-language=go
 *.css linguist-language=go
 *.html linguist-language=go
+LICENSE -text
+*.sh text eol=lf
+makefile text eol=lf
+NOTICE text eol=lf
+docs/licenses/go/texts/** -text
+docs/licenses/go/README.md text eol=lf
+docs/licenses/npm/inventory.md text eol=lf
+docs/licenses/npm/NOTICES.txt text eol=lf
+internal/statik/statik.go linguist-generated=true

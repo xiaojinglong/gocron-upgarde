@@ -1,51 +1,53 @@
-# 改为用StatefulSet部署，把配置目录挂载到外置存储，以防container down后重启
-# 如果使用历史数据库，需要先配置安装，然后在conf目录下创建install.lock文件，最后重启进程即可
-#
----
 apiVersion: v1
 kind: Service
 metadata:
   name: gocron
-  labels:
-    app: gocron
 spec:
+  clusterIP: None
+  selector: {app: gocron}
   ports:
-  - port: 5920
-    name: gocron
-  type: NodePort
-  selector:
-    app: gocron
+    - {port: 5920, name: web}
 ---
-apiVersion: apps/v1beta1
+apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: gocron
 spec:
-  serviceName: "gocron"
+  serviceName: gocron
   replicas: 1
+  selector:
+    matchLabels: {app: gocron}
   template:
     metadata:
-      labels:
-        app: gocron
+      labels: {app: gocron}
     spec:
+      automountServiceAccountToken: false
       securityContext:
-        fsGroup: 1000
-      terminationGracePeriodSeconds: 10
+        fsGroup: 10001
+        runAsUser: 10001
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
       containers:
-      - name: gocron
-        image: ouqg/gocron:latest
-        ports:
-        - containerPort: 5920
-          name: gocron
-        volumeMounts:
-        - name: gocron-vol
-          mountPath: /app/conf
+        - name: scheduler
+          image: gocron-upgrade-local:scheduler
+          env:
+            - {name: GOCRON_RPC_TLS_DIR, value: /tls}
+          ports:
+            - {containerPort: 5920, name: web}
+          readinessProbe:
+            httpGet: {path: /api/install/status, port: web}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /app/conf}
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: gocron-scheduler-tls}
   volumeClaimTemplates:
-  - metadata:
-      name: gocron-vol
-    spec:
-      storageClassName: rbd
-      accessModes: [ "ReadWriteOnce" ]
-      resources:
-        requests:
-          storage: 100Mi
+    - metadata: {name: config}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 100Mi}

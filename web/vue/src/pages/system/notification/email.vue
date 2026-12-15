@@ -1,8 +1,4 @@
 <template>
-  <el-container>
-    <system-sidebar></system-sidebar>
-    <el-main>
-      <notification-tab></notification-tab>
       <el-form ref="form" :model="form" :rules="formRules" label-width="150px" style="width: 800px;">
         <h3>邮件服务器配置</h3>
         <el-row>
@@ -25,7 +21,8 @@
           </el-col>
           <el-col :span="12">
             <el-form-item label="密码" prop="password">
-              <el-input v-model="form.password" type="password"></el-input>
+              <el-input v-model="form.password" type="password" autocomplete="new-password"
+                :placeholder="hasPassword ? '留空以保留已保存的密码' : ''"></el-input>
             </el-form-item>
           </el-col>
         </el-row>
@@ -57,7 +54,7 @@
       </el-form>
       <el-dialog
         title=""
-        :visible.sync="dialogVisible"
+        v-model="dialogVisible"
         width="30%">
         <el-form :model="form">
           <el-form-item label="用户名" >
@@ -71,13 +68,9 @@
           </el-form-item>
         </el-form>
       </el-dialog>
-    </el-main>
-  </el-container>
 </template>
 
 <script>
-import systemSidebar from '../sidebar'
-import notificationTab from './tab'
 import notificationService from '../../../api/notification'
 export default {
   name: 'notification-email',
@@ -101,19 +94,27 @@ export default {
           {required: true, message: '请输入用户email', trigger: 'blur'}
         ],
         password: [
-          {required: true, message: '请输入密码', trigger: 'blur'}
+          {
+            validator: (rule, value, callback) => {
+              if (!value && !this.hasPassword) {
+                return callback(new Error('请输入密码'))
+              }
+              callback()
+            },
+            trigger: 'blur'
+          }
         ],
         template: [
           {required: true, message: '请输入通知模板内容', trigger: 'blur'}
         ]
       },
+      hasPassword: false,
       receivers: [],
       username: '',
       email: '',
       dialogVisible: false
     }
   },
-  components: {notificationTab, systemSidebar},
   created () {
     this.init()
   },
@@ -149,6 +150,7 @@ export default {
     },
     save () {
       notificationService.updateMail(this.form, () => {
+        this.form.password = ''
         this.$message.success('更新成功')
         this.init()
       })
@@ -162,7 +164,7 @@ export default {
           this.form.port = data.port
         }
         this.form.user = data.user
-        this.form.password = data.password
+        this.hasPassword = data.has_password === true
         this.form.template = data.template
         this.receivers = data.mail_users
       })

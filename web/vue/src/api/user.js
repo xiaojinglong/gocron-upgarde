@@ -1,8 +1,16 @@
 import httpClient from '../utils/httpClient'
+import axios from 'axios'
+import qs from 'qs'
+
+async function loginResponse(request) {
+  const {data} = await request
+  if (data.code !== 0) throw new Error(data.message || '请求失败，请重试')
+  return data.data
+}
 
 export default {
   list (query, callback) {
-    httpClient.get('/user', {}, callback)
+    httpClient.get('/user', query, callback)
   },
 
   detail (id, callback) {
@@ -13,16 +21,22 @@ export default {
     httpClient.post('/user/store', data, callback)
   },
 
-  login (username, password, callback) {
-    httpClient.post('/user/login', {username, password}, callback)
+  captcha () {
+    return loginResponse(axios.get('/user/captcha'))
+  },
+
+  login (fields) {
+    return loginResponse(axios.post('/user/login', qs.stringify(fields), {
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'}
+    }))
   },
 
   enable (id, callback) {
-    httpClient.post(`/user/enable/${id}`, {}, callback)
+    return httpClient.post(`/user/enable/${id}`, {}, callback)
   },
 
   disable (id, callback) {
-    httpClient.post(`/user/disable/${id}`, {}, callback)
+    return httpClient.post(`/user/disable/${id}`, {}, callback)
   },
 
   remove (id, callback) {

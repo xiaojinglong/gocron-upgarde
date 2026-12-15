@@ -1,64 +1,68 @@
 package client
 
 import (
+	"context"
 	"errors"
-	"fmt"
-	"sync"
 	"time"
 
-	"google.golang.org/grpc/status"
-
-	"github.com/ouqiang/gocron/internal/modules/logger"
+	"github.com/ouqiang/gocron/internal/modules/rpc/auth"
 	"github.com/ouqiang/gocron/internal/modules/rpc/grpcpool"
 	pb "github.com/ouqiang/gocron/internal/modules/rpc/proto"
-	"golang.org/x/net/context"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-)
-
-var (
-	taskMap sync.Map
+	"google.golang.org/grpc/status"
 )
 
 var (
 	errUnavailable = errors.New("无法连接远程服务器")
 )
 
-func generateTaskUniqueKey(ip string, port int, id int64) string {
-	return fmt.Sprintf("%s:%d:%d", ip, port, id)
+// ExecContextSigned runs one signed attempt using its own timeout under the parent context.
+func ExecContextSigned(ctx context.Context, ip string, port int, taskReq *pb.TaskRequest, nodeID int64, key string) (string, error) {
+	return execContext(ctx, ip, port, taskReq, nodeID, key, nil)
 }
 
-func Stop(ip string, port int, id int64) {
-	key := generateTaskUniqueKey(ip, port, id)
-	cancel, ok := taskMap.Load(key)
-	if !ok {
-		return
+type StandaloneKeys = auth.StandaloneKeys
+
+// ExecContextStandalone signs once for the verified TLS peer, never by trying
+// multiple command keys against a potentially side-effecting Run operation.
+func ExecContextStandalone(ctx context.Context, ip string, port int, taskReq *pb.TaskRequest, nodeID int64, keys StandaloneKeys) (string, error) {
+	return execContext(ctx, ip, port, taskReq, nodeID, "", &keys)
+}
+
+func execContext(ctx context.Context, ip string, port int, taskReq *pb.TaskRequest, nodeID int64, key string, standalone *StandaloneKeys) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	cancel.(context.CancelFunc)()
-}
+	if taskReq == nil {
+		return "", errors.New("Shell 任务请求为空")
+	}
+	request := *taskReq
+	if request.Timeout <= 0 || request.Timeout > 86400 {
+		request.Timeout = 86400
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(request.Timeout)*time.Second)
+	defer cancel()
 
-func Exec(ip string, port int, taskReq *pb.TaskRequest) (string, error) {
-	defer func() {
-		if err := recover(); err != nil {
-			logger.Error("panic#rpc/client.go:Exec#", err)
-		}
-	}()
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	c, err := grpcpool.Pool.Get(addr)
+	c, err := grpcpool.Pool.GetEndpoint(ip, port)
 	if err != nil {
 		return "", err
 	}
-	if taskReq.Timeout <= 0 || taskReq.Timeout > 86400 {
-		taskReq.Timeout = 86400
+	var opts []grpc.CallOption
+	if standalone != nil {
+		signedCtx, creds := auth.WithStandaloneCommand(ctx, &request, nodeID, *standalone)
+		ctx = signedCtx
+		opts = append(opts, grpc.PerRPCCredentials(creds))
+	} else {
+		ctx, err = auth.WithSignedCommand(ctx, &request, nodeID, key)
+		if err != nil {
+			return "", err
+		}
 	}
-	timeout := time.Duration(taskReq.Timeout) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	taskUniqueKey := generateTaskUniqueKey(ip, port, taskReq.Id)
-	taskMap.Store(taskUniqueKey, cancel)
-	defer taskMap.Delete(taskUniqueKey)
-
-	resp, err := c.Run(ctx, taskReq)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	resp, err := c.Run(ctx, &request, opts...)
 	if err != nil {
 		return parseGRPCError(err)
 	}
@@ -70,14 +74,26 @@ func Exec(ip string, port int, taskReq *pb.TaskRequest) (string, error) {
 	return resp.Output, errors.New(resp.Error)
 }
 
+type uncertainExecutionError struct{ cause error }
+
+func (e *uncertainExecutionError) Error() string { return e.cause.Error() }
+func (e *uncertainExecutionError) Unwrap() error { return e.cause }
+
+// IsUncertainExecution reports an RPC error for which no application response
+// confirmed the outcome. Consumers should not retry these ambiguous dispatches.
+func IsUncertainExecution(err error) bool {
+	var uncertain *uncertainExecutionError
+	return errors.As(err, &uncertain)
+}
+
 func parseGRPCError(err error) (string, error) {
 	switch status.Code(err) {
 	case codes.Unavailable:
-		return "", errUnavailable
+		err = errUnavailable
 	case codes.DeadlineExceeded:
-		return "", errors.New("执行超时, 强制结束")
+		err = errors.New("执行超时, 强制结束")
 	case codes.Canceled:
-		return "", errors.New("手动停止")
+		err = errors.New("手动停止")
 	}
-	return "", err
+	return "", &uncertainExecutionError{cause: err}
 }

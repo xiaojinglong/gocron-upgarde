@@ -1,4 +1,4 @@
-FROM alpine:3.7
+FROM alpine:3.24
 
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S app \
@@ -9,6 +9,9 @@ RUN cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
 WORKDIR /app
 
 COPY gocron .
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/gocron/
+COPY docs/licenses/ /usr/share/doc/gocron/docs/licenses/
+COPY docs/changes.md /usr/share/doc/gocron/docs/changes.md
 
 RUN chown -R app:app ./
 

@@ -1,6 +1,5 @@
 <template>
   <el-container >
-    <task-sidebar></task-sidebar>
     <el-main>
       <el-form ref="form" :model="form" :rules="formRules" label-width="180px">
         <el-input v-model="form.id" type="hidden"></el-input>
@@ -115,7 +114,6 @@
               <el-input
                 type="textarea"
                 :rows="5"
-                size="medium"
                 width="100"
                 :placeholder="commandPlaceholder"
                 v-model="form.command">
@@ -126,7 +124,7 @@
         <el-row>
           <el-col>
             <el-alert
-              title="任务执行超时强制结束, 取值0-86400(秒), 默认0, 不限制"
+              title="超时按秒设置；0 表示默认值：HTTP 300 秒，Shell 86400 秒"
               type="info"
               :closable="false">
             </el-alert>
@@ -158,6 +156,10 @@
         </el-row>
         <el-row>
         <el-col :span="12">
+          <el-form-item label="记录执行详情">
+            <el-switch v-model="form.disable_execution_log" :active-value="false" :inactive-value="true" />
+            <span style="margin-left: 8px">关闭后不保存命令和输出，仍保留状态与耗时。</span>
+          </el-form-item>
           <el-form-item label="任务失败重试次数" prop="retry_times">
             <el-input v-model.number.trim="form.retry_times"
                       placeholder="0 - 10, 默认0，不重试"></el-input>
@@ -237,7 +239,6 @@
               <el-input
                 type="textarea"
                 :rows="3"
-                size="medium"
                 width="100"
                 v-model="form.remark">
               </el-input>
@@ -254,7 +255,6 @@
 </template>
 
 <script>
-import taskSidebar from './sidebar'
 import taskService from '../../api/task'
 import notificationService from '../../api/notification'
 
@@ -280,6 +280,7 @@ export default {
         notify_type: 2,
         notify_receiver_id: '',
         notify_keyword: '',
+        disable_execution_log: false,
         retry_times: 0,
         retry_interval: 0,
         remark: ''
@@ -406,7 +407,6 @@ export default {
       return '请输入shell命令'
     }
   },
-  components: {taskSidebar},
   created () {
     const id = this.$route.params.id
 
@@ -437,6 +437,7 @@ export default {
       this.form.timeout = taskData.timeout
       this.form.multi = taskData.multi ? 1 : 2
       this.form.notify_keyword = taskData.notify_keyword
+      this.form.disable_execution_log = Boolean(taskData.disable_execution_log)
       this.form.notify_status = taskData.notify_status + 1
       this.form.notify_receiver_id = taskData.notify_receiver_id
       if (taskData.notify_type) {

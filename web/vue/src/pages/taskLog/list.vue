@@ -1,13 +1,12 @@
 <template>
   <el-container>
-    <task-sidebar></task-sidebar>
     <el-main>
-      <el-form :inline="true" >
+      <el-form class="console-filters" :inline="true" @submit.prevent="submitSearch">
         <el-form-item label="任务ID">
           <el-input v-model.trim="searchParams.task_id"></el-input>
         </el-form-item>
         <el-form-item label="执行方式">
-          <el-select v-model.trim="searchParams.protocol" placeholder="执行方式">
+          <el-select v-model.trim="searchParams.protocol" placeholder="执行方式" :empty-values="[null, undefined]">
             <el-option label="全部" value=""></el-option>
             <el-option
             v-for="item in protocolList"
@@ -18,7 +17,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model.trim="searchParams.status">
+          <el-select v-model.trim="searchParams.status" :empty-values="[null, undefined]">
             <el-option label="全部" value=""></el-option>
             <el-option
               v-for="item in statusList"
@@ -29,22 +28,27 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="search()">搜索</el-button>
+          <el-button type="primary" native-type="submit">搜索</el-button>
+          <el-button @click="resetSearch">重置</el-button>
         </el-form-item>
       </el-form>
-      <el-row type="flex" justify="end">
+      <el-row justify="end">
         <el-col :span="3">
           <el-button type="danger" v-if="this.$store.getters.user.isAdmin" @click="clearLog">清空日志</el-button>
         </el-col>
         <el-col :span="2">
           <el-button type="info" @click="refresh">刷新</el-button>
         </el-col>
+        <el-col :span="2">
+          <el-button @click="$router.push({ name: 'task-list' })">返回任务列表</el-button>
+        </el-col>
       </el-row>
       <el-pagination
         background
         layout="prev, pager, next, sizes, total"
         :total="logTotal"
-        :page-size="20"
+        :page-size="searchParams.page_size"
+        :current-page="searchParams.page"
         @size-change="changePageSize"
         @current-change="changePage"
         @prev-click="changePage"
@@ -56,7 +60,7 @@
         ref="table"
         style="width: 100%">
         <el-table-column type="expand">
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-form label-position="left">
               <el-form-item>
                   重试次数: {{scope.row.retry_times}} <br>
@@ -87,22 +91,22 @@
         <el-table-column
           label="任务节点"
           width="150">
-          <template slot-scope="scope">
-            <div v-html="scope.row.hostname">{{scope.row.hostname}}</div>
+          <template #default="scope">
+            <div v-for="(host, i) in (scope.row.hostname || '').split('<br>').filter(Boolean)" :key="i">{{host}}</div>
           </template>
         </el-table-column>
         <el-table-column
           label="执行时长"
           width="250">
-          <template slot-scope="scope">
+          <template #default="scope">
             执行时长: {{scope.row.total_time > 0 ? scope.row.total_time : 1}}秒<br>
-            开始时间: {{scope.row.start_time | formatTime}}<br>
-            <span v-if="scope.row.status !== 1">结束时间: {{scope.row.end_time | formatTime}}</span>
+            开始时间: {{ $formatTime(scope.row.start_time) }}<br>
+            <span v-if="scope.row.status !== 1">结束时间: {{ $formatTime(scope.row.end_time) }}</span>
           </template>
         </el-table-column>
         <el-table-column
           label="状态">
-          <template slot-scope="scope">
+          <template #default="scope">
             <span style="color:red" v-if="scope.row.status === 0">失败</span>
             <span style="color:green" v-else-if="scope.row.status === 1">执行中</span>
             <span v-else-if="scope.row.status === 2">成功</span>
@@ -112,7 +116,7 @@
         <el-table-column
           label="执行结果"
           width="120" v-if="this.isAdmin">
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-button type="success"
                        v-if="scope.row.status === 2"
                        @click="showTaskResult(scope.row)">查看结果</el-button>
@@ -128,7 +132,7 @@
         <el-table-column
           label="执行结果"
           width="120" v-else>
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-button type="success"
                        v-if="scope.row.status === 2"
                        @click="showTaskResult(scope.row)">查看结果</el-button>
@@ -138,24 +142,28 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-dialog title="任务执行结果" :visible.sync="dialogVisible">
+      <el-dialog title="任务执行结果" v-model="dialogVisible">
+        <el-alert v-if="currentTaskResult.detailsOmitted" title="此任务已关闭执行详情记录，仅保留状态与耗时。" type="info" :closable="false" />
+        <template v-else>
         <div>
           <pre>{{currentTaskResult.command}}</pre>
         </div>
         <div>
           <pre>{{currentTaskResult.result}}</pre>
         </div>
+        </template>
       </el-dialog>
     </el-main>
   </el-container>
 </template>
 
 <script>
-import taskSidebar from '../task/sidebar'
 import taskLogService from '../../api/taskLog'
+import listSearch from '../../utils/listSearch'
 
 export default {
   name: 'task-log',
+  mixins: [listSearch({task_id: String, protocol: String, status: String})],
   data () {
     return {
       logs: [],
@@ -171,7 +179,8 @@ export default {
       dialogVisible: false,
       currentTaskResult: {
         command: '',
-        result: ''
+        result: '',
+        detailsOmitted: false
       },
       protocolList: [
         {
@@ -203,13 +212,6 @@ export default {
       ]
     }
   },
-  components: {taskSidebar},
-  created () {
-    if (this.$route.query.task_id) {
-      this.searchParams.task_id = this.$route.query.task_id
-    }
-    this.search()
-  },
   methods: {
     formatProtocol (row, col) {
       if (row[col.property] === 1) {
@@ -217,16 +219,8 @@ export default {
       }
       return 'shell'
     },
-    changePage (page) {
-      this.searchParams.page = page
-      this.search()
-    },
-    changePageSize (pageSize) {
-      this.searchParams.page_size = pageSize
-      this.search()
-    },
     search (callback = null) {
-      taskLogService.list(this.searchParams, (data) => {
+      taskLogService.list(this.listSearchApplied, (data) => {
         this.logs = data.data
         this.logTotal = data.total
 
@@ -238,8 +232,8 @@ export default {
     clearLog () {
       this.$appConfirm(() => {
         taskLogService.clear(() => {
-          this.searchParams.page = 1
-          this.search()
+          if (this.searchParams.page === 1) this.search()
+          else this.changePage(1)
         })
       })
     },
@@ -252,6 +246,7 @@ export default {
       this.dialogVisible = true
       this.currentTaskResult.command = item.command
       this.currentTaskResult.result = item.result
+      this.currentTaskResult.detailsOmitted = Boolean(item.details_omitted)
     },
     refresh () {
       this.search(() => {

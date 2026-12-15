@@ -1,30 +1,31 @@
 GO111MODULE=on
+GOEXE := $(shell go env GOEXE)
+VERSION ?= v1.5
 
 .PHONY: build
 build: gocron node
+
+.PHONY: source
+source: install-vue
+	$(MAKE) build
 
 .PHONY: build-race
 build-race: enable-race build
 
 .PHONY: run
-run: build kill
-	./bin/gocron-node &
-	./bin/gocron web -e dev
+run: gocron
+	./bin/gocron web --host 127.0.0.1 -e dev
 
 .PHONY: run-race
 run-race: enable-race run
 
-.PHONY: kill
-kill:
-	-killall gocron-node
-
 .PHONY: gocron
-gocron:
-	go build $(RACE) -o bin/gocron ./cmd/gocron
+gocron: statik
+	go build -mod=readonly -trimpath $(RACE) -o bin/gocron$(GOEXE) ./cmd/gocron
 
 .PHONY: node
 node:
-	go build $(RACE) -o bin/gocron-node ./cmd/node
+	go build -mod=readonly -trimpath $(RACE) -o bin/gocron-node$(GOEXE) ./cmd/node
 
 .PHONY: test
 test:
@@ -38,32 +39,36 @@ enable-race:
 	$(eval RACE = -race)
 
 .PHONY: package
-package: build-vue statik
-	bash ./package.sh
+package: statik
+	bash ./package.sh -v "$(VERSION)"
+
+.PHONY: release
+release: install-vue
+	$(MAKE) package VERSION="$(VERSION)"
 
 .PHONY: package-all
-package-all: build-vue statik
-	bash ./package.sh -p 'linux darwin windows'
+package-all: statik
+	bash ./package.sh -v "$(VERSION)" -p 'linux darwin windows' -a amd64
 
 .PHONY: build-vue
 build-vue:
-	cd web/vue && yarn run build
-	cp -r web/vue/dist/* web/public/
+	cd web/vue && npm run build
+	cp web/public/robots.txt web/vue/dist/robots.txt
 
 .PHONY: install-vue
 install-vue:
-	cd web/vue && yarn install
+	cd web/vue && npm ci
 
 .PHONY: run-vue
 run-vue:
-	cd web/vue && yarn run dev
+	cd web/vue && npm run dev
 
 .PHONY: statik
-statik:
-	go get github.com/rakyll/statik
-	go generate ./...
+statik: build-vue
+	go run -mod=readonly github.com/rakyll/statik -src=web/vue/dist -dest=internal -f
 
 .PHONY: lint
+lint:
 	golangci-lint run
 
 .PHONY: clean

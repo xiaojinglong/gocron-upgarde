@@ -1,7 +1,7 @@
 <template>
   <el-container>
     <el-main>
-      <el-row type="flex" justify="end">
+      <el-row justify="end">
         <el-col :span="2">
           <el-button type="primary"  @click="toEdit(null)">新增</el-button>
         </el-col>
@@ -13,7 +13,8 @@
         background
         layout="prev, pager, next, sizes, total"
         :total="userTotal"
-        :page-size="20"
+        :page-size="searchParams.page_size"
+        :current-page="searchParams.page"
         @size-change="changePageSize"
         @current-change="changePage"
         @prev-click="changePage"
@@ -43,19 +44,20 @@
         </el-table-column>
         <el-table-column
           label="状态">
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-switch
-              v-model="scope.row.status"
+              :model-value="scope.row.status"
               :active-value="1"
-              :inactive-vlaue="0"
+              :inactive-value="0"
+              :loading="pendingStatus.has(scope.row.id)"
               active-color="#13ce66"
-              @change="changeStatus(scope.row)"
+              @update:model-value="changeStatus(scope.row.id, $event)"
               inactive-color="#ff4949">
             </el-switch>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="300" v-if="this.isAdmin">
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-row>
               <el-button type="primary" @click="toEdit(scope.row)">编辑</el-button>
               <el-button type="success" @click="editPassword(scope.row)">修改密码</el-button>
@@ -71,12 +73,15 @@
 
 <script>
 import userService from '../../api/user'
+import listSearch from '../../utils/listSearch'
 export default {
   name: 'user-list',
+  mixins: [listSearch()],
   data () {
     return {
       users: [],
       userTotal: 0,
+      pendingStatus: new Set(),
       searchParams: {
         page_size: 20,
         page: 1
@@ -84,15 +89,16 @@ export default {
       isAdmin: this.$store.getters.user.isAdmin
     }
   },
-  created () {
-    this.search()
-  },
   methods: {
-    changeStatus (item) {
-      if (item.status) {
-        userService.enable(item.id)
-      } else {
-        userService.disable(item.id)
+    async changeStatus (id, status) {
+      if (this.pendingStatus.has(id)) return
+      this.pendingStatus.add(id)
+      try {
+        const accepted = await (status ? userService.enable(id) : userService.disable(id))
+        const row = this.users.find(user => user.id === id)
+        if (accepted && row) row.status = status
+      } finally {
+        this.pendingStatus.delete(id)
       }
     },
     formatRole (row, col) {
@@ -101,16 +107,8 @@ export default {
       }
       return '普通用户'
     },
-    changePage (page) {
-      this.searchParams.page = page
-      this.search()
-    },
-    changePageSize (pageSize) {
-      this.searchParams.page_size = pageSize
-      this.search()
-    },
     search (callback = null) {
-      userService.list(this.searchParams, (data) => {
+      userService.list(this.listSearchApplied, (data) => {
         this.users = data.data
         this.userTotal = data.total
         if (callback) {

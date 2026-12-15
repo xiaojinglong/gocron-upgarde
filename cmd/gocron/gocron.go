@@ -4,12 +4,15 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	macaron "gopkg.in/macaron.v1"
 
+	"github.com/ouqiang/gocron"
 	"github.com/ouqiang/gocron/internal/models"
 	"github.com/ouqiang/gocron/internal/modules/app"
 	"github.com/ouqiang/gocron/internal/modules/logger"
@@ -29,11 +32,17 @@ var (
 const DefaultPort = 5920
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--licenses" {
+		if err := notices.Write(os.Stdout); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	cliApp := cli.NewApp()
 	cliApp.Name = "gocron"
 	cliApp.Usage = "gocron service"
 	cliApp.Version, _ = goutil.FormatAppVersion(AppVersion, GitCommit, BuildDate)
-	cliApp.Commands = getCommands()
+	cliApp.Commands = append(getCommands(), localNodeProvisionCommand())
 	cliApp.Flags = append(cliApp.Flags, []cli.Flag{}...)
 	err := cliApp.Run(os.Args)
 	if err != nil {
@@ -74,10 +83,10 @@ func runWeb(ctx *cli.Context) {
 	setEnvironment(ctx)
 	// 初始化应用
 	app.InitEnv(AppVersion)
-	// 初始化模块 DB、定时任务等
-	initModule()
 	// 捕捉信号,配置热更新等
 	go catchSignal()
+	// 初始化模块 DB、定时任务等
+	initModule()
 	m := macaron.Classic()
 	// 注册路由
 	routers.Register(m)
@@ -89,7 +98,11 @@ func runWeb(ctx *cli.Context) {
 }
 
 func initModule() {
-	if !app.Installed {
+	recoverLock, err := missingInstallLock()
+	if err != nil {
+		logger.Fatal("安装状态检查失败", err)
+	}
+	if !app.Installed.Load() && !recoverLock {
 		return
 	}
 
@@ -101,12 +114,48 @@ func initModule() {
 
 	// 初始化DB
 	models.Db = models.CreateDb()
-
+	lease, err := waitForLease(context.Background(), func(ctx context.Context) (*models.SchedulerLease, error) {
+		return models.AcquireSchedulerLease(ctx, models.Db)
+	}, time.Second, 15*time.Second)
+	if err != nil {
+		logger.Fatalf("无法取得调度器独占锁: %s", err)
+	}
+	if recoverLock {
+		if err := restoreInstallLock(); err != nil {
+			logger.Fatal("无法恢复安装状态，请保留数据库并检查原配置", err)
+		}
+	}
 	// 版本升级
 	upgradeIfNeed()
+	if err := new(models.Migration).EnsureAccountSchema(models.Db); err != nil {
+		logger.Fatalf("账户数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureNotificationSchema(models.Db); err != nil {
+		logger.Fatalf("通知队列数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureExecutionLogSchema(models.Db); err != nil {
+		logger.Fatalf("任务执行日志数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureDashboardIndex(models.Db); err != nil {
+		logger.Fatalf("任务执行日志时间索引升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureOperationAuditSchema(models.Db); err != nil {
+		logger.Fatalf("操作审计数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureNodeKeySchema(models.Db); err != nil {
+		logger.Fatalf("节点密钥数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureNodeKeyRotationSchema(models.Db); err != nil {
+		logger.Fatalf("节点轮换数据表升级失败: %s", err)
+	}
+	if err := new(models.Migration).EnsureStandaloneHostSchema(models.Db); err != nil {
+		logger.Fatalf("独立节点数据表升级失败: %s", err)
+	}
 
 	// 初始化定时任务
-	service.ServiceTask.Initialize()
+	if err := service.StartRuntime(lease, models.Db); err != nil {
+		logger.Fatalf("调度器恢复失败: %s", err)
+	}
 }
 
 // 解析端口
@@ -157,25 +206,27 @@ func catchSignal() {
 		case syscall.SIGHUP:
 			logger.Info("收到终端断开信号, 忽略")
 		case syscall.SIGINT, syscall.SIGTERM:
-			shutdown()
+			shutdown(0)
 		}
 	}
 }
 
 // 应用退出
-func shutdown() {
+func shutdown(exitCode int) {
 	defer func() {
 		logger.Info("已退出")
-		os.Exit(0)
+		os.Exit(exitCode)
 	}()
 
-	if !app.Installed {
-		return
-	}
 	logger.Info("应用准备退出")
 	// 停止所有任务调度
 	logger.Info("停止定时任务调度")
-	service.ServiceTask.WaitAndExit()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := service.StopRuntime(ctx); err != nil {
+		logger.Errorf("停止调度器失败: %s", err)
+		exitCode = 1
+	}
 }
 
 // 判断应用是否需要升级, 当存在版本号文件且版本小于app.VersionId时升级

@@ -1,12 +1,10 @@
 <template>
-  <el-container>
-    <system-sidebar></system-sidebar>
-    <el-main>
       <el-pagination
         background
         layout="prev, pager, next, sizes, total"
         :total="logTotal"
-        :page-size="20"
+        :page-size="searchParams.page_size"
+        :current-page="searchParams.page"
         @size-change="changePageSize"
         @current-change="changePage"
         @prev-click="changePage"
@@ -32,20 +30,19 @@
         <el-table-column
           label="登录时间"
           width="">
-          <template slot-scope="scope">
-            {{scope.row.created | formatTime}}
+          <template #default="scope">
+            {{ $formatTime(scope.row.created) }}
           </template>
         </el-table-column>
       </el-table>
-    </el-main>
-  </el-container>
 </template>
 
 <script>
-import systemSidebar from './sidebar'
 import systemService from '../../api/system'
+import listSearch from '../../utils/listSearch'
 export default {
   name: 'login-log',
+  mixins: [listSearch()],
   data () {
     return {
       logs: [],
@@ -56,21 +53,9 @@ export default {
       }
     }
   },
-  created () {
-    this.search()
-  },
-  components: {systemSidebar},
   methods: {
-    changePage (page) {
-      this.searchParams.page = page
-      this.search()
-    },
-    changePageSize (pageSize) {
-      this.searchParams.page_size = pageSize
-      this.search()
-    },
     search () {
-      systemService.loginLogList(this.searchParams, (data) => {
+      systemService.loginLogList(this.listSearchApplied, (data) => {
         this.logs = data.data
         this.logTotal = data.total
       })

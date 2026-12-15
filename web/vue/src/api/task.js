@@ -34,11 +34,11 @@ export default {
   },
 
   enable (id, callback) {
-    httpClient.post(`/task/enable/${id}`, {}, callback)
+    return httpClient.post(`/task/enable/${id}`, {}, callback)
   },
 
   disable (id, callback) {
-    httpClient.post(`/task/disable/${id}`, {}, callback)
+    return httpClient.post(`/task/disable/${id}`, {}, callback)
   },
 
   run (id, callback) {

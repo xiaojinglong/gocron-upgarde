@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tang-RoseChild/mahonia"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func RandAuthToken() string {
@@ -54,9 +54,9 @@ func RandNumber(max int) int {
 
 // GBK编码转换为UTF8
 func GBK2UTF8(s string) (string, bool) {
-	dec := mahonia.NewDecoder("gbk")
-
-	return dec.ConvertStringOK(s)
+	decoded, err := simplifiedchinese.GBK.NewDecoder().String(s)
+	// x/text replaces malformed GBK with U+FFFD rather than returning an error.
+	return decoded, err == nil && !strings.ContainsRune(decoded, '\uFFFD')
 }
 
 // 批量替换字符串

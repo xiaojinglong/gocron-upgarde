@@ -1,12 +1,16 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ouqiang/goutil"
 
@@ -15,7 +19,6 @@ import (
 	"github.com/ouqiang/gocron/internal/modules/app"
 	"github.com/ouqiang/gocron/internal/modules/httpclient"
 	"github.com/ouqiang/gocron/internal/modules/logger"
-	"github.com/ouqiang/gocron/internal/modules/notify"
 	rpcClient "github.com/ouqiang/gocron/internal/modules/rpc/client"
 	pb "github.com/ouqiang/gocron/internal/modules/rpc/proto"
 )
@@ -26,70 +29,21 @@ var (
 
 var (
 	// 定时任务调度管理器
-	serviceCron *cron.Cron
-
-	// 同一任务是否有实例处于运行中
-	runInstance Instance
-
-	// 任务计数-正在运行的任务
-	taskCount TaskCount
-
-	// 并发队列, 限制同时运行的任务数量
-	concurrencyQueue ConcurrencyQueue
+	schedulerMu  sync.Mutex
+	serviceCron  *cron.Cron
+	serviceQueue *schedulerQueue
+	shutdownDone chan struct{}
+	shellRuns    sync.Map // log ID → activeShellRun
 )
-
-// 并发队列
-type ConcurrencyQueue struct {
-	queue chan struct{}
-}
-
-func (cq *ConcurrencyQueue) Add() {
-	cq.queue <- struct{}{}
-}
-
-func (cq *ConcurrencyQueue) Done() {
-	<-cq.queue
-}
-
-// 任务计数
-type TaskCount struct {
-	wg   sync.WaitGroup
-	exit chan struct{}
-}
-
-func (tc *TaskCount) Add() {
-	tc.wg.Add(1)
-}
-
-func (tc *TaskCount) Done() {
-	tc.wg.Done()
-}
-
-func (tc *TaskCount) Exit() {
-	tc.wg.Done()
-	<-tc.exit
-}
-
-func (tc *TaskCount) Wait() {
-	tc.Add()
-	tc.wg.Wait()
-	close(tc.exit)
-}
 
 // 任务ID作为Key
 type Instance struct {
 	m sync.Map
 }
 
-// 是否有任务处于运行中
-func (i *Instance) has(key int) bool {
-	_, ok := i.m.Load(key)
-
-	return ok
-}
-
-func (i *Instance) add(key int) {
-	i.m.Store(key, struct{}{})
+func (i *Instance) tryStart(key int) bool {
+	_, running := i.m.LoadOrStore(key, struct{}{})
+	return !running
 }
 
 func (i *Instance) done(key int) {
@@ -104,35 +58,25 @@ type TaskResult struct {
 	RetryTimes int8
 }
 
-// 初始化任务, 从数据库取出所有任务, 添加到定时任务并运行
-func (task Task) Initialize() {
-	serviceCron = cron.New()
-	serviceCron.Start()
-	concurrencyQueue = ConcurrencyQueue{queue: make(chan struct{}, app.Setting.ConcurrencyQueue)}
-	taskCount = TaskCount{sync.WaitGroup{}, make(chan struct{})}
-	go taskCount.Wait()
-
-	logger.Info("开始初始化定时任务")
-	taskModel := new(models.Task)
-	taskNum := 0
-	page := 1
-	pageSize := 1000
-	maxPage := 1000
-	for page < maxPage {
-		taskList, err := taskModel.ActiveList(page, pageSize)
-		if err != nil {
-			logger.Fatalf("定时任务初始化#获取任务列表错误: %s", err)
-		}
-		if len(taskList) == 0 {
-			break
-		}
-		for _, item := range taskList {
-			task.Add(item)
-			taskNum++
-		}
-		page++
+// startEpoch publishes a complete schedule snapshot only after it has loaded.
+func (task Task) startEpoch(ctx context.Context, parallelism int, tasks []models.Task) error {
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	logger.Infof("定时任务初始化完成, 共%d个定时任务添加到调度器", taskNum)
+	if serviceQueue != nil || shutdownDone != nil {
+		return errors.New("preceding scheduler epoch has not drained")
+	}
+	parallelism = max(parallelism, 1)
+	serviceQueue = newSchedulerQueueContext(ctx, parallelism, parallelism, executeScheduledRun)
+	serviceCron = cron.New()
+	for _, item := range tasks {
+		addScheduleLocked(item)
+	}
+	serviceCron.Start()
+	logger.Infof("定时任务初始化完成, 共%d个定时任务", len(tasks))
+	return nil
 }
 
 // 批量添加任务
@@ -150,19 +94,34 @@ func (task Task) RemoveAndAdd(taskModel models.Task) {
 
 // 添加任务
 func (task Task) Add(taskModel models.Task) {
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	addScheduleLocked(taskModel)
+}
+
+func addScheduleLocked(taskModel models.Task) {
 	if taskModel.Level == models.TaskLevelChild {
 		logger.Errorf("添加任务失败#不允许添加子任务到调度器#任务Id-%d", taskModel.Id)
 		return
 	}
-	taskFunc := createJob(taskModel)
-	if taskFunc == nil {
+	handler := createHandler(taskModel)
+	if handler == nil {
 		logger.Error("创建任务处理Job失败,不支持的任务协议#", taskModel.Protocol)
 		return
 	}
 
 	cronName := strconv.Itoa(taskModel.Id)
+	q := serviceQueue
+	if serviceCron == nil || q == nil || q.ctx.Err() != nil {
+		return
+	}
 	err := goutil.PanicToError(func() {
-		serviceCron.AddFunc(taskModel.Spec, taskFunc, cronName)
+		serviceCron.AddFunc(taskModel.Spec, func() {
+			// A callback dispatched by old cron must never submit to a new epoch.
+			if err := q.submit(taskModel, handler); err != nil {
+				logger.Warnf("任务未进入调度队列#任务ID-%d#%v", taskModel.Id, err)
+			}
+		}, cronName)
 	})
 	if err != nil {
 		logger.Error("添加任务到调度器失败#", err)
@@ -172,6 +131,11 @@ func (task Task) Add(taskModel models.Task) {
 func (task Task) NextRunTime(taskModel models.Task) time.Time {
 	if taskModel.Level != models.TaskLevelParent ||
 		taskModel.Status != models.Enabled {
+		return time.Time{}
+	}
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	if serviceCron == nil || serviceQueue.ctx.Err() != nil {
 		return time.Time{}
 	}
 	entries := serviceCron.Entries()
@@ -185,24 +149,113 @@ func (task Task) NextRunTime(taskModel models.Task) time.Time {
 	return time.Time{}
 }
 
-// 停止运行中的任务
-func (task Task) Stop(ip string, port int, id int64) {
-	rpcClient.Stop(ip, port, id)
+type activeShellRun struct {
+	taskID int
+	cancel context.CancelFunc
+}
+
+func registerShellRun(parent context.Context, taskID int, runID int64) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	shellRuns.Store(runID, activeShellRun{taskID: taskID, cancel: cancel})
+	return ctx, func() {
+		shellRuns.Delete(runID)
+		cancel()
+	}
+}
+
+// Stop cancels the entire Shell run. The host arguments are retained for callers
+// using the old per-node signature.
+func (task Task) Stop(_ string, _ int, id int64) {
+	if run, ok := shellRuns.Load(id); ok {
+		run.(activeShellRun).cancel()
+	}
+}
+
+// StopRun requests cancellation only if this log ID is an active Shell run for taskID.
+func (task Task) StopRun(taskID int, runID int64) bool {
+	value, ok := shellRuns.Load(runID)
+	if !ok {
+		return false
+	}
+	run := value.(activeShellRun)
+	if run.taskID != taskID {
+		return false
+	}
+	run.cancel()
+	return true
 }
 
 func (task Task) Remove(id int) {
-	serviceCron.RemoveJob(strconv.Itoa(id))
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	if serviceCron != nil && shutdownDone == nil {
+		serviceCron.RemoveJob(strconv.Itoa(id))
+	}
 }
 
 // 等待所有任务结束后退出
 func (task Task) WaitAndExit() {
-	serviceCron.Stop()
-	taskCount.Exit()
+	_ = task.Shutdown(context.Background())
 }
 
-// 直接运行任务
+// Shutdown stops admission, discards pending work, and cancels and waits for workers.
+// A caller deadline bounds waiting, not the underlying cleanup.
+func (task Task) Shutdown(ctx context.Context) error {
+	schedulerMu.Lock()
+	if serviceQueue == nil {
+		schedulerMu.Unlock()
+		return nil
+	}
+	if shutdownDone == nil {
+		shutdownDone = make(chan struct{})
+		done, q, c := shutdownDone, serviceQueue, serviceCron
+		if q != nil {
+			q.stop()
+		}
+		go func() {
+			if c != nil {
+				c.Stop()
+			}
+			if q != nil {
+				<-q.done
+			}
+			schedulerMu.Lock()
+			serviceCron, serviceQueue, shutdownDone = nil, nil, nil
+			close(done)
+			schedulerMu.Unlock()
+		}()
+	}
+	done := shutdownDone
+	schedulerMu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// TryRun admits a task for future execution without waiting for queue space.
+func (task Task) TryRun(taskModel models.Task) error {
+	handler := createHandler(taskModel)
+	if handler == nil {
+		return errInvalidTaskProtocol
+	}
+	schedulerMu.Lock()
+	defer schedulerMu.Unlock()
+	if shutdownDone != nil {
+		return errSchedulerStopping
+	}
+	if serviceQueue == nil {
+		return errSchedulerUnavailable
+	}
+	return serviceQueue.submit(taskModel, handler)
+}
+
 func (task Task) Run(taskModel models.Task) {
-	go createJob(taskModel)()
+	if err := task.TryRun(taskModel); err != nil {
+		logger.Warnf("任务未进入调度队列#任务ID-%d#%v", taskModel.Id, err)
+	}
 }
 
 type Handler interface {
@@ -216,63 +269,111 @@ type HTTPHandler struct{}
 const HttpExecTimeout = 300
 
 func (h *HTTPHandler) Run(taskModel models.Task, taskUniqueId int64) (result string, err error) {
+	return h.run(context.Background(), taskModel, taskUniqueId)
+}
+
+func (h *HTTPHandler) run(ctx context.Context, taskModel models.Task, _ int64) (result string, err error) {
 	if taskModel.Timeout <= 0 || taskModel.Timeout > HttpExecTimeout {
 		taskModel.Timeout = HttpExecTimeout
 	}
 	var resp httpclient.ResponseWrapper
 	if taskModel.HttpMethod == models.TaskHTTPMethodGet {
-		resp = httpclient.Get(taskModel.Command, taskModel.Timeout)
+		resp = httpclient.GetContext(ctx, taskModel.Command, taskModel.Timeout)
 	} else {
-		urlFields := strings.Split(taskModel.Command, "?")
-		taskModel.Command = urlFields[0]
-		var params string
-		if len(urlFields) >= 2 {
-			params = urlFields[1]
-		}
-		resp = httpclient.PostParams(taskModel.Command, params, taskModel.Timeout)
+		url, params, _ := strings.Cut(taskModel.Command, "?")
+		resp = httpclient.PostParamsContext(ctx, url, params, taskModel.Timeout)
 	}
-	// 返回状态码非200，均为失败
-	if resp.StatusCode != http.StatusOK {
-		return resp.Body, fmt.Errorf("HTTP状态码非200-->%d", resp.StatusCode)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return resp.Body, fmt.Errorf("HTTP请求未成功，状态码: %d", resp.StatusCode)
 	}
 
 	return resp.Body, err
 }
 
 // RPC调用执行任务
-type RPCHandler struct{}
+type RPCHandler struct {
+	lookup func(int) (*models.Host, []byte, error)
+}
+
+func currentNode(id int) (*models.Host, []byte, error) {
+	if app.Setting == nil {
+		return nil, nil, errors.New("节点密钥配置尚未加载")
+	}
+	return models.LookupHostNodeTarget(id, app.Setting.NodeKeyStorageSecret)
+}
 
 func (h *RPCHandler) Run(taskModel models.Task, taskUniqueId int64) (result string, err error) {
-	taskRequest := new(pb.TaskRequest)
-	taskRequest.Timeout = int32(taskModel.Timeout)
-	taskRequest.Command = taskModel.Command
-	taskRequest.Id = taskUniqueId
-	resultChan := make(chan TaskResult, len(taskModel.Hosts))
-	for _, taskHost := range taskModel.Hosts {
-		go func(th models.TaskHostDetail) {
-			output, err := rpcClient.Exec(th.Name, th.Port, taskRequest)
-			errorMessage := ""
-			if err != nil {
-				errorMessage = err.Error()
-			}
-			outputMessage := fmt.Sprintf("主机: [%s-%s:%d]\n%s\n%s\n\n",
-				th.Alias, th.Name, th.Port, errorMessage, output,
-			)
-			resultChan <- TaskResult{Err: err, Result: outputMessage}
-		}(taskHost)
-	}
+	run := h.run(context.Background(), taskModel, taskUniqueId)
+	return run.Result, run.Err
+}
 
-	var aggregationErr error = nil
-	aggregationResult := ""
-	for i := 0; i < len(taskModel.Hosts); i++ {
-		taskResult := <-resultChan
-		aggregationResult += taskResult.Result
-		if taskResult.Err != nil {
-			aggregationErr = taskResult.Err
+func (h *RPCHandler) run(ctx context.Context, taskModel models.Task, taskUniqueId int64) TaskResult {
+	if len(taskModel.Hosts) == 0 {
+		err := errors.New("Shell 任务没有配置执行节点")
+		return TaskResult{Result: err.Error(), Err: err}
+	}
+	results := make([]TaskResult, len(taskModel.Hosts))
+	lookup := h.lookup
+	if lookup == nil {
+		lookup = currentNode
+	}
+	var nodes sync.WaitGroup
+	for index, host := range taskModel.Hosts {
+		nodes.Go(func() {
+			node := retryJob(ctx, taskModel, func() (string, error) {
+				target, key, err := lookup(int(host.HostId))
+				if err != nil {
+					return "", fmt.Errorf("读取节点身份失败: %w", err)
+				}
+				request := &pb.TaskRequest{Timeout: int32(taskModel.Timeout), Command: taskModel.Command, Id: taskUniqueId}
+				defer clear(key)
+				return DispatchNodeCommand(ctx, target, key, request)
+			})
+			errorMessage := ""
+			if node.Err != nil {
+				errorMessage = node.Err.Error()
+			}
+			node.Result = fmt.Sprintf("主机: [%s-%s:%d]\n%s\n%s\n\n", host.Alias, host.Name, host.Port, errorMessage, node.Result)
+			results[index] = node
+		})
+	}
+	nodes.Wait()
+
+	var result TaskResult
+	var output strings.Builder
+	for _, node := range results {
+		output.WriteString(node.Result)
+		if node.Err != nil && result.Err == nil {
+			result.Err = node.Err
+		}
+		result.RetryTimes = max(result.RetryTimes, node.RetryTimes)
+	}
+	result.Result = output.String()
+	return result
+}
+
+// taskLogHostname keeps whole labels for the UI's <br>-separated display.
+// TaskLog.hostname is VARCHAR(128) on existing installations.
+func taskLogHostname(hosts []models.TaskHostDetail) string {
+	const limit = 128
+	var summary strings.Builder
+	used := 0
+	fitBytes, fitHosts := 0, 0
+	for i, host := range hosts {
+		label := host.Alias + " - " + host.Name + "<br>"
+		used += utf8.RuneCountInString(label)
+		if used > limit {
+			return fmt.Sprintf("%s… (+%d)", summary.String()[:fitBytes], len(hosts)-fitHosts)
+		}
+		summary.WriteString(label)
+		if remaining := len(hosts) - i - 1; remaining > 0 {
+			marker := fmt.Sprintf("… (+%d)", remaining)
+			if used+utf8.RuneCountInString(marker) <= limit {
+				fitBytes, fitHosts = summary.Len(), i+1
+			}
 		}
 	}
-
-	return aggregationResult, aggregationErr
+	return summary.String()
 }
 
 // 创建任务日志
@@ -282,14 +383,11 @@ func createTaskLog(taskModel models.Task, status models.Status) (int64, error) {
 	taskLogModel.Name = taskModel.Name
 	taskLogModel.Spec = taskModel.Spec
 	taskLogModel.Protocol = taskModel.Protocol
-	taskLogModel.Command = taskModel.Command
+	taskLogModel.Command = executionLogText(taskModel, taskModel.Command)
+	taskLogModel.DetailsOmitted = taskModel.DisableExecutionLog
 	taskLogModel.Timeout = taskModel.Timeout
 	if taskModel.Protocol == models.TaskRPC {
-		aggregationHost := ""
-		for _, host := range taskModel.Hosts {
-			aggregationHost += fmt.Sprintf("%s - %s<br>", host.Alias, host.Name)
-		}
-		taskLogModel.Hostname = aggregationHost
+		taskLogModel.Hostname = taskLogHostname(taskModel.Hosts)
 	}
 	taskLogModel.StartTime = time.Now()
 	taskLogModel.Status = status
@@ -298,53 +396,33 @@ func createTaskLog(taskModel models.Task, status models.Status) (int64, error) {
 	return insertId, err
 }
 
-// 更新任务日志
-func updateTaskLog(taskLogId int64, taskResult TaskResult) (int64, error) {
-	taskLogModel := new(models.TaskLog)
-	var status models.Status
-	result := taskResult.Result
-	if taskResult.Err != nil {
-		status = models.Failure
-	} else {
-		status = models.Finish
+func executeScheduledRun(ctx context.Context, taskModel models.Task, handler Handler) {
+	if ctx.Err() != nil {
+		return
 	}
-	return taskLogModel.Update(taskLogId, models.CommonMap{
-		"retry_times": taskResult.RetryTimes,
-		"status":      status,
-		"result":      result,
-	})
-
-}
-
-func createJob(taskModel models.Task) cron.FuncJob {
-	handler := createHandler(taskModel)
-	if handler == nil {
-		return nil
+	epochCtx := ctx
+	taskLogID, err := createTaskLog(taskModel, models.Running)
+	if err != nil {
+		logger.Errorf("写入运行日志失败#任务ID-%d", taskModel.Id)
+		return
 	}
-	taskFunc := func() {
-		taskCount.Add()
-		defer taskCount.Done()
-
-		taskLogId := beforeExecJob(taskModel)
-		if taskLogId <= 0 {
-			return
-		}
-
-		if taskModel.Multi == 0 {
-			runInstance.add(taskModel.Id)
-			defer runInstance.done(taskModel.Id)
-		}
-
-		concurrencyQueue.Add()
-		defer concurrencyQueue.Done()
-
-		logger.Infof("开始执行任务#%s#命令-%s", taskModel.Name, taskModel.Command)
-		taskResult := execJob(handler, taskModel, taskLogId)
-		logger.Infof("任务完成#%s#命令-%s", taskModel.Name, taskModel.Command)
-		afterExecJob(taskModel, taskResult, taskLogId)
+	if taskLogID <= 0 {
+		return
 	}
-
-	return taskFunc
+	if taskModel.Protocol == models.TaskRPC {
+		var finish func()
+		ctx, finish = registerShellRun(ctx, taskModel.Id, taskLogID)
+		defer finish()
+	}
+	logger.Infof("开始执行任务#任务ID-%d#运行ID-%d", taskModel.Id, taskLogID)
+	taskResult := execJobContext(ctx, handler, taskModel, taskLogID)
+	if epochCtx.Err() != nil {
+		// The next lease owner will reconcile this ambiguous outcome. A manual
+		// Shell stop only cancels the child context and is still recorded here.
+		return
+	}
+	afterExecJob(taskModel, taskResult, taskLogID)
+	logger.Infof("任务执行结束#任务ID-%d#运行ID-%d#失败-%t", taskModel.Id, taskLogID, taskResult.Err != nil)
 }
 
 func createHandler(taskModel models.Task) Handler {
@@ -357,35 +435,6 @@ func createHandler(taskModel models.Task) Handler {
 	}
 
 	return handler
-}
-
-// 任务前置操作
-func beforeExecJob(taskModel models.Task) (taskLogId int64) {
-	if taskModel.Multi == 0 && runInstance.has(taskModel.Id) {
-		createTaskLog(taskModel, models.Cancel)
-		return
-	}
-	taskLogId, err := createTaskLog(taskModel, models.Running)
-	if err != nil {
-		logger.Error("任务开始执行#写入任务日志失败-", err)
-		return
-	}
-	logger.Debugf("任务命令-%s", taskModel.Command)
-
-	return taskLogId
-}
-
-// 任务执行后置操作
-func afterExecJob(taskModel models.Task, taskResult TaskResult, taskLogId int64) {
-	_, err := updateTaskLog(taskLogId, taskResult)
-	if err != nil {
-		logger.Error("任务结束#更新任务日志失败-", err)
-	}
-
-	// 发送邮件
-	go SendNotification(taskModel, taskResult)
-	// 执行依赖任务
-	go execDependencyTask(taskModel, taskResult)
 }
 
 // 执行依赖任务, 多个任务并发执行
@@ -423,75 +472,77 @@ func execDependencyTask(taskModel models.Task, taskResult TaskResult) {
 	}
 }
 
-// 发送任务结果通知
-func SendNotification(taskModel models.Task, taskResult TaskResult) {
-	var statusName string
-	// 未开启通知
-	if taskModel.NotifyStatus == 0 {
-		return
+// 执行具体任务
+func recordPanic(result *TaskResult) {
+	if value := recover(); value != nil {
+		result.Err = fmt.Errorf("任务执行异常: %v", value)
+		result.Result = result.Err.Error()
+		logger.Errorf("任务执行异常#%T\n%s", value, debug.Stack())
 	}
-	if taskModel.NotifyStatus == 3 {
-		// 关键字匹配通知
-		if !strings.Contains(taskResult.Result, taskModel.NotifyKeyword) {
-			return
-		}
-	}
-	if taskModel.NotifyStatus == 1 && taskResult.Err == nil {
-		// 执行失败才发送通知
-		return
-	}
-	if taskModel.NotifyType != 3 && taskModel.NotifyReceiverId == "" {
-		return
-	}
-	if taskResult.Err != nil {
-		statusName = "失败"
-	} else {
-		statusName = "成功"
-	}
-	// 发送通知
-	msg := notify.Message{
-		"task_type":        taskModel.NotifyType,
-		"task_receiver_id": taskModel.NotifyReceiverId,
-		"name":             taskModel.Name,
-		"output":           taskResult.Result,
-		"status":           statusName,
-		"task_id":          taskModel.Id,
-		"remark":  			taskModel.Remark,
-	}
-	notify.Push(msg)
 }
 
-// 执行具体任务
-func execJob(handler Handler, taskModel models.Task, taskUniqueId int64) TaskResult {
-	defer func() {
-		if err := recover(); err != nil {
-			logger.Error("panic#service/task.go:execJob#", err)
-		}
-	}()
-	// 默认只运行任务一次
-	var execTimes int8 = 1
-	if taskModel.RetryTimes > 0 {
-		execTimes += taskModel.RetryTimes
+func execJobContext(ctx context.Context, handler Handler, taskModel models.Task, taskUniqueId int64) (result TaskResult) {
+	defer recordPanic(&result)
+	if rpcHandler, ok := handler.(*RPCHandler); ok {
+		return rpcHandler.run(ctx, taskModel, taskUniqueId)
 	}
-	var i int8 = 0
-	var output string
-	var err error
-	for i < execTimes {
-		output, err = handler.Run(taskModel, taskUniqueId)
-		if err == nil {
-			return TaskResult{Result: output, Err: err, RetryTimes: i}
-		}
-		i++
-		if i < execTimes {
-			logger.Warnf("任务执行失败#任务id-%d#重试第%d次#输出-%s#错误-%s", taskModel.Id, i, output, err.Error())
-			if taskModel.RetryInterval > 0 {
-				time.Sleep(time.Duration(taskModel.RetryInterval) * time.Second)
-			} else {
-				// 默认重试间隔时间，每次递增1分钟
-				time.Sleep(time.Duration(i) * time.Minute)
-			}
-		}
+	if httpHandler, ok := handler.(*HTTPHandler); ok {
+		return retryJob(ctx, taskModel, func() (string, error) { return httpHandler.run(ctx, taskModel, taskUniqueId) })
 	}
+	return retryJob(ctx, taskModel, func() (string, error) { return handler.Run(taskModel, taskUniqueId) })
+}
 
-	return TaskResult{Result: output, Err: err, RetryTimes: taskModel.RetryTimes}
+func stoppedResult(result TaskResult, err error) TaskResult {
+	if errors.Is(err, errSchedulerStopping) {
+		result.Err = errSchedulerStopping
+	} else {
+		result.Err = fmt.Errorf("手动停止: %w", err)
+	}
+	if result.Result == "" {
+		result.Result = result.Err.Error()
+	} else {
+		result.Result += "\n" + result.Err.Error()
+	}
+	return result
+}
+
+func retryJob(ctx context.Context, taskModel models.Task, run func() (string, error)) (result TaskResult) {
+	defer recordPanic(&result)
+	permit, _ := ctx.Value(attemptPermitKey{}).(*jobAttemptPermit)
+	for attempt := 0; ; attempt++ {
+		if err := context.Cause(ctx); err != nil {
+			return stoppedResult(result, err)
+		}
+		if permit != nil && !permit.acquire(ctx) {
+			return stoppedResult(result, context.Cause(ctx))
+		}
+		func() {
+			if permit != nil {
+				defer permit.release()
+			}
+			if ctx.Err() == nil {
+				result.RetryTimes = int8(attempt)
+				result.Result, result.Err = run()
+			}
+		}()
+		if err := context.Cause(ctx); err != nil {
+			return stoppedResult(result, err)
+		}
+		if result.Err == nil || rpcClient.IsUncertainExecution(result.Err) || attempt >= int(taskModel.RetryTimes) {
+			return result
+		}
+
+		logger.Warnf("任务执行失败#任务ID-%d#准备重试第%d次", taskModel.Id, attempt+1)
+		interval := time.Duration(taskModel.RetryInterval) * time.Second
+		if interval <= 0 {
+			interval = time.Duration(attempt+1) * time.Minute
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return stoppedResult(result, context.Cause(ctx))
+		}
+	}
 }

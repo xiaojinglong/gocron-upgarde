@@ -2,7 +2,9 @@ package grpcpool
 
 import (
 	"context"
-	"strings"
+	"errors"
+	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -39,6 +41,20 @@ type GRPCPool struct {
 	// map key格式 ip:port
 	conns map[string]*Client
 	mu    sync.RWMutex
+}
+
+func endpointAddress(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// GetEndpoint retrieves the pooled client for a node's host and port.
+func (p *GRPCPool) GetEndpoint(host string, port int) (rpc.TaskClient, error) {
+	return p.Get(endpointAddress(host, port))
+}
+
+// ReleaseEndpoint closes the same pool entry that GetEndpoint retrieves.
+func (p *GRPCPool) ReleaseEndpoint(host string, port int) {
+	p.Release(endpointAddress(host, port))
 }
 
 func (p *GRPCPool) Get(addr string) (rpc.TaskClient, error) {
@@ -81,17 +97,25 @@ func (p *GRPCPool) factory(addr string) (*Client, error) {
 	opts := []grpc.DialOption{
 		grpc.WithKeepaliveParams(keepAliveParams),
 		grpc.WithBackoffMaxDelay(backOffMaxDelay),
+		grpc.WithDisableRetry(),
 	}
 
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
 	if !app.Setting.EnableTLS {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return nil, errors.New("node RPC without TLS is restricted to literal loopback addresses")
+		}
 		opts = append(opts, grpc.WithInsecure())
 	} else {
-		server := strings.Split(addr, ":")
 		certificate := auth.Certificate{
 			CAFile:     app.Setting.CAFile,
 			CertFile:   app.Setting.CertFile,
 			KeyFile:    app.Setting.KeyFile,
-			ServerName: server[0],
+			ServerName: host,
 		}
 
 		transportCreds, err := certificate.GetTransportCredsForClient()

@@ -1,0 +1,73 @@
+name: gocron-upgrade-local
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: gocron
+      MYSQL_USER: gocron
+      MYSQL_PASSWORD: ${GOCRON_DB_PASSWORD:?Run scripts/docker-up.sh or scripts/local-up.ps1 first}
+      MYSQL_ROOT_PASSWORD: ${GOCRON_DB_ROOT_PASSWORD:-}
+      MYSQL_RANDOM_ROOT_PASSWORD: ${GOCRON_DB_RANDOM_ROOT-yes}
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 --silent']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  scheduler:
+    image: ${COMPOSE_PROJECT_NAME:-gocron-upgrade-local}:scheduler
+    environment:
+      GOCRON_RPC_TLS_DIR: /run/gocron-tls
+      GOCRON_NODE_BUNDLE_BUILDER: /app/node-bundle-build
+      GOCRON_NODE_BUNDLE_CA_CERT: /run/gocron-bundle/ca.pem
+      GOCRON_NODE_BUNDLE_CA_KEY: /run/gocron-bundle/ca.key
+      GOCRON_NODE_BUNDLE_CLIENT_CA: /run/gocron-bundle/client-ca.pem
+    build:
+      context: .
+      target: scheduler
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${GOCRON_WEB_PORT:-15920}:5920'
+    volumes:
+      - scheduler-config:/app/conf
+      - scheduler-logs:/app/log
+      - ${GOCRON_STATE_DIR:-./.local}/pki/scheduler:/run/gocron-tls:ro
+      - ${GOCRON_STATE_DIR:-./.local}/pki/bundle:/run/gocron-bundle:ro
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:5920/api/install/status']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  node:
+    image: ${COMPOSE_PROJECT_NAME:-gocron-upgrade-local}:node
+    environment:
+      GOCRON_NODE_ID_FILE: /run/gocron-tls/signing-node-id
+      GOCRON_NODE_KEY_FILE: /run/gocron-tls/signing-key
+      GOCRON_NODE_ROTATION_STATE_FILE: /app/node-state/rotation.json
+    build:
+      context: .
+      target: node
+    command: ['-enable-tls', '-ca-file', '/run/gocron-tls/ca.pem', '-cert-file', '/run/gocron-tls/cert.pem', '-key-file', '/run/gocron-tls/key.pem']
+    volumes:
+      - ${GOCRON_STATE_DIR:-./.local}/pki/node:/run/gocron-tls:ro
+      - node-state:/app/node-state
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    healthcheck:
+      test: ['CMD-SHELL', 'nc -z 127.0.0.1 5921']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+volumes:
+  db:
+  scheduler-config:
+  scheduler-logs:
+  node-state:

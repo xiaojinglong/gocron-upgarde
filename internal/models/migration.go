@@ -1,237 +1,203 @@
 package models
 
 import (
-	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 
+	"github.com/go-xorm/core"
 	"github.com/go-xorm/xorm"
 	"github.com/ouqiang/gocron/internal/modules/logger"
 )
 
 type Migration struct{}
 
-// 首次安装, 创建数据库表
-func (migration *Migration) Install(dbName string) error {
-	setting := new(Setting)
-	task := new(Task)
-	tables := []interface{}{
-		&User{}, task, &TaskLog{}, &Host{}, setting, &LoginLog{}, &TaskHost{},
-	}
-	for _, table := range tables {
-		exist, err := Db.IsTableExist(table)
-		if exist {
-			return errors.New("数据表已存在")
-		}
-		if err != nil {
-			return err
-		}
-		err = Db.Sync2(table)
-		if err != nil {
-			return err
-		}
-	}
-	setting.InitBasicField()
+var notificationDefaults = []Setting{
+	{Code: SlackCode, Key: SlackUrlKey},
+	{Code: SlackCode, Key: SlackTemplateKey, Value: slackTemplate},
+	{Code: MailCode, Key: MailServerKey},
+	{Code: MailCode, Key: MailTemplateKey, Value: emailTemplate},
+	{Code: WebhookCode, Key: WebhookTemplateKey, Value: webhookTemplate},
+	{Code: WebhookCode, Key: WebhookUrlKey},
+}
 
+// Install is kept for callers using the active database.
+func (m *Migration) Install(_ string) error {
+	return m.InstallWithEngine(Db)
+}
+
+// InstallWithEngine completes a fresh or interrupted installation. It does not
+// publish the engine as the active database or overwrite configured settings.
+func (m *Migration) InstallWithEngine(engine *xorm.Engine) error {
+	if err := engine.Sync2(&User{}, &Task{}, &Host{}, &Setting{}, &LoginLog{}, &TaskHost{}, &NotificationOutbox{}, &OperationAudit{}); err != nil {
+		return err
+	}
+	// Sync2 drops indexes not declared on the bean. The task log has an
+	// independently managed online index; use additive schema sync here.
+	if err := engine.Sync(&TaskLog{}); err != nil {
+		return err
+	}
+	if err := m.EnsureDashboardIndex(engine); err != nil {
+		return err
+	}
+	return seedNotificationSettings(engine)
+}
+
+func (m *Migration) EnsureNotificationSchema(engine *xorm.Engine) error {
+	return engine.Sync2(&NotificationOutbox{})
+}
+
+func (m *Migration) EnsureExecutionLogSchema(engine *xorm.Engine) error {
+	if err := addMigrationColumn(engine, &Task{}, "disable_execution_log", "BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
+		return err
+	}
+	return addMigrationColumn(engine, &TaskLog{}, "details_omitted", "BOOLEAN NOT NULL DEFAULT FALSE")
+}
+
+func seedNotificationSettings(engine *xorm.Engine) error {
+	_, err := engine.Transaction(func(session *xorm.Session) (interface{}, error) {
+		for _, value := range notificationDefaults {
+			found, err := session.Exist(&Setting{Code: value.Code, Key: value.Key})
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				if _, err := session.Insert(&value); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return nil, nil
+	})
+	return err
+}
+
+// EnsureAccountSchema widens the legacy password column without rewriting
+// passwords and adds the session generation column if needed. It is safe to
+// run on startup regardless of the historical migration version marker.
+func (m *Migration) EnsureAccountSchema(engine *xorm.Engine) error {
+	tableName := engine.TableName(&User{})
+	_, columns, err := engine.Dialect().GetColumns(tableName)
+	if err != nil {
+		return err
+	}
+	password := columns["password"]
+	if password == nil {
+		return fmt.Errorf("missing password column in %s", tableName)
+	}
+	table := engine.Quote(tableName)
+	if strings.EqualFold(password.SQLType.Name, core.Char) || (password.Length > 0 && password.Length < 128) {
+		var sql string
+		switch engine.Dialect().DBType() {
+		case core.MYSQL:
+			sql = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN password VARCHAR(128) NOT NULL", table)
+		case core.POSTGRES:
+			sql = fmt.Sprintf("ALTER TABLE %s ALTER COLUMN password TYPE VARCHAR(128)", table)
+		default:
+			return fmt.Errorf("unsupported database dialect: %s", engine.Dialect().DBType())
+		}
+		if _, err := engine.Exec(sql); err != nil {
+			return err
+		}
+	}
+	if columns["auth_version"] == nil {
+		_, err := engine.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN auth_version VARCHAR(32) NOT NULL DEFAULT ''", table))
+		return err
+	}
 	return nil
 }
 
-// 迭代升级数据库, 新建表、新增字段等
-func (migration *Migration) Upgrade(oldVersionId int) {
-	// v1.2版本不支持升级
-	if oldVersionId == 120 {
-		return
-	}
-
-	versionIds := []int{110, 122, 130, 140, 150}
-	upgradeFuncs := []func(*xorm.Session) error{
-		migration.upgradeFor110,
-		migration.upgradeFor122,
-		migration.upgradeFor130,
-		migration.upgradeFor140,
-		migration.upgradeFor150,
-	}
-
-	startIndex := -1
-	// 从当前版本的下一版本开始升级
-	for i, value := range versionIds {
-		if value > oldVersionId {
-			startIndex = i
-			break
-		}
-	}
-
-	if startIndex == -1 {
-		return
-	}
-
-	length := len(versionIds)
-	if startIndex >= length {
-		return
-	}
-
-	session := Db.NewSession()
-	err := session.Begin()
-	if err != nil {
-		logger.Fatalf("开启事务失败-%s", err.Error())
-	}
-	for startIndex < length {
-		err = upgradeFuncs[startIndex](session)
-		if err == nil {
-			startIndex++
-			continue
-		}
-		dbErr := session.Rollback()
-		if dbErr != nil {
-			logger.Fatalf("事务回滚失败-%s", dbErr.Error())
-		}
+// Upgrade replays migrations from the recorded version. DDL and DML are
+// deliberately separated: MySQL commits implicitly around ALTER TABLE, so a
+// transaction cannot atomically protect all migration steps on both databases.
+func (m *Migration) Upgrade(oldVersionID int) {
+	if err := m.upgrade(Db, oldVersionID); err != nil {
 		logger.Fatal(err)
 	}
-	err = session.Commit()
-	if err != nil {
-		logger.Fatalf("提交事务失败-%s", err.Error())
-	}
 }
 
-// 升级到v1.1版本
-func (migration *Migration) upgradeFor110(session *xorm.Session) error {
-	logger.Info("开始升级到v1.1")
-	// 创建表task_host
-	err := session.Sync2(new(TaskHost))
-	if err != nil {
-		return err
+func (m *Migration) upgrade(engine *xorm.Engine, oldVersionID int) error {
+	if oldVersionID == 120 {
+		return fmt.Errorf("database version 1.2 does not support automatic upgrade")
 	}
-
-	tableName := TablePrefix + "task"
-	// 把task对应的host_id写入task_host表
-	sql := fmt.Sprintf("SELECT id, host_id FROM %s WHERE host_id > 0", tableName)
-	results, err := session.Query(sql)
-	if err != nil {
-		return err
+	steps := []struct {
+		version int
+		update  func(*xorm.Engine) error
+	}{
+		{110, m.upgradeFor110},
+		{122, m.upgradeFor122},
+		{130, m.upgradeFor130},
+		{140, m.upgradeFor140},
+		{150, m.upgradeFor150},
 	}
-
-	for _, value := range results {
-		taskHostModel := &TaskHost{}
-		taskId, err := strconv.Atoi(string(value["id"]))
-		if err != nil {
-			return err
+	for _, step := range steps {
+		if step.version <= oldVersionID {
+			continue
 		}
-		hostId, err := strconv.Atoi(string(value["host_id"]))
-		if err != nil {
-			return err
-		}
-		taskHostModel.TaskId = taskId
-		taskHostModel.HostId = int16(hostId)
-		_, err = session.Insert(taskHostModel)
-		if err != nil {
-			return err
+		if err := step.update(engine); err != nil {
+			return fmt.Errorf("upgrade database to version %d: %w", step.version, err)
 		}
 	}
-
-	// 删除task表host_id字段
-	_, err = session.Exec(fmt.Sprintf("ALTER TABLE %s DROP COLUMN host_id", tableName))
-
-	logger.Info("已升级到v1.1\n")
-
-	return err
-}
-
-// 升级到1.2.2版本
-func (migration *Migration) upgradeFor122(session *xorm.Session) error {
-	logger.Info("开始升级到v1.2.2")
-
-	tableName := TablePrefix + "task"
-	// task表增加tag字段
-	_, err := session.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN tag VARCHAR(32) NOT NULL DEFAULT '' ", tableName))
-
-	logger.Info("已升级到v1.2.2\n")
-
-	return err
-}
-
-// 升级到v1.3版本
-func (migration *Migration) upgradeFor130(session *xorm.Session) error {
-	logger.Info("开始升级到v1.3")
-
-	tableName := TablePrefix + "user"
-	// 删除user表deleted字段
-	_, err := session.Exec(fmt.Sprintf("ALTER TABLE %s DROP COLUMN deleted", tableName))
-
-	logger.Info("已升级到v1.3\n")
-
-	return err
-}
-
-// 升级到v1.4版本
-func (migration *Migration) upgradeFor140(session *xorm.Session) error {
-	logger.Info("开始升级到v1.4")
-
-	tableName := TablePrefix + "task"
-	// task表增加字段
-	// retry_interval 重试间隔时间(秒)
-	// http_method    http请求方法
-	sql := fmt.Sprintf(
-		"ALTER TABLE %s ADD COLUMN retry_interval SMALLINT NOT NULL DEFAULT 0,ADD COLUMN http_method TINYINT NOT NULL DEFAULT 1", tableName)
-	_, err := session.Exec(sql)
-
-	if err != nil {
-		return err
-	}
-
-	logger.Info("已升级到v1.4\n")
-
-	return err
-}
-
-func (m *Migration) upgradeFor150(session *xorm.Session) error {
-	logger.Info("开始升级到v1.5")
-
-	tableName := TablePrefix + "task"
-	// task表增加字段 notify_keyword
-	sql := fmt.Sprintf(
-		"ALTER TABLE %s ADD COLUMN notify_keyword VARCHAR(128) NOT NULL DEFAULT '' ", tableName)
-	_, err := session.Exec(sql)
-
-	if err != nil {
-		return err
-	}
-
-	settingModel := new(Setting)
-	settingModel.Code = MailCode
-	settingModel.Key = MailTemplateKey
-	settingModel.Value = emailTemplate
-	_, err = Db.Insert(settingModel)
-	if err != nil {
-		return err
-	}
-	settingModel.Id = 0
-	settingModel.Code = SlackCode
-	settingModel.Key = SlackTemplateKey
-	settingModel.Value = slackTemplate
-	_, err = Db.Insert(settingModel)
-	if err != nil {
-		return err
-	}
-
-	settingModel.Id = 0
-	settingModel.Code = WebhookCode
-	settingModel.Key = WebhookUrlKey
-	settingModel.Value = ""
-	_, err = Db.Insert(settingModel)
-	if err != nil {
-		return err
-	}
-
-	settingModel.Id = 0
-	settingModel.Code = WebhookCode
-	settingModel.Key = WebhookTemplateKey
-	settingModel.Value = webhookTemplate
-	_, err = Db.Insert(settingModel)
-	if err != nil {
-		return err
-	}
-
-	logger.Info("已升级到v1.5\n")
-
 	return nil
+}
+
+func migrationColumnExists(engine *xorm.Engine, table interface{}, name string) (bool, error) {
+	_, columns, err := engine.Dialect().GetColumns(engine.TableName(table))
+	return columns[name] != nil, err
+}
+
+func addMigrationColumn(engine *xorm.Engine, table interface{}, name, definition string) error {
+	if found, err := migrationColumnExists(engine, table, name); err != nil || found {
+		return err
+	}
+	_, err := engine.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s",
+		engine.Quote(engine.TableName(table)), engine.Quote(name), definition))
+	return err
+}
+
+func (m *Migration) upgradeFor110(engine *xorm.Engine) error {
+	if err := engine.Sync2(&TaskHost{}); err != nil {
+		return err
+	}
+	if found, err := migrationColumnExists(engine, &Task{}, "host_id"); err != nil || !found {
+		return err
+	}
+	tasks := engine.Quote(engine.TableName(&Task{}))
+	hosts := engine.Quote(engine.TableName(&TaskHost{}))
+	if _, err := engine.Exec(fmt.Sprintf(`INSERT INTO %s (task_id, host_id)
+		SELECT t.id, t.host_id FROM %s t WHERE t.host_id > 0
+		AND NOT EXISTS (SELECT 1 FROM %s h WHERE h.task_id = t.id AND h.host_id = t.host_id)`, hosts, tasks, hosts)); err != nil {
+		return err
+	}
+	_, err := engine.Exec(fmt.Sprintf("ALTER TABLE %s DROP COLUMN host_id", tasks))
+	return err
+}
+
+func (m *Migration) upgradeFor122(engine *xorm.Engine) error {
+	return addMigrationColumn(engine, &Task{}, "tag", "VARCHAR(32) NOT NULL DEFAULT ''")
+}
+
+func (m *Migration) upgradeFor130(engine *xorm.Engine) error {
+	if found, err := migrationColumnExists(engine, &User{}, "deleted"); err != nil || !found {
+		return err
+	}
+	_, err := engine.Exec(fmt.Sprintf("ALTER TABLE %s DROP COLUMN deleted", engine.Quote(engine.TableName(&User{}))))
+	return err
+}
+
+func (m *Migration) upgradeFor140(engine *xorm.Engine) error {
+	if err := addMigrationColumn(engine, &Task{}, "retry_interval", "SMALLINT NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	typ := "SMALLINT"
+	if engine.Dialect().DBType() == core.MYSQL {
+		typ = "TINYINT"
+	}
+	return addMigrationColumn(engine, &Task{}, "http_method", typ+" NOT NULL DEFAULT 1")
+}
+
+func (m *Migration) upgradeFor150(engine *xorm.Engine) error {
+	if err := addMigrationColumn(engine, &Task{}, "notify_keyword", "VARCHAR(128) NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	return seedNotificationSettings(engine)
 }

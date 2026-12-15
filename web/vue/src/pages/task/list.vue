@@ -1,8 +1,7 @@
 <template>
 <el-container>
-  <task-sidebar></task-sidebar>
   <el-main>
-    <el-form :inline="true" >
+    <el-form class="console-filters" :inline="true" @submit.prevent="submitSearch">
       <el-row>
         <el-form-item label="任务ID">
           <el-input v-model.trim="searchParams.id"></el-input>
@@ -16,7 +15,7 @@
       </el-row>
       <el-row>
         <el-form-item label="执行方式">
-          <el-select v-model.trim="searchParams.protocol">
+          <el-select v-model.trim="searchParams.protocol" :empty-values="[null, undefined]">
             <el-option label="全部" value=""></el-option>
             <el-option
               v-for="item in protocolList"
@@ -27,7 +26,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="任务节点">
-          <el-select v-model.trim="searchParams.host_id">
+          <el-select v-model.trim="searchParams.host_id" :empty-values="[null, undefined]">
             <el-option label="全部" value=""></el-option>
             <el-option
               v-for="item in hosts"
@@ -38,7 +37,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model.trim="searchParams.status">
+          <el-select v-model.trim="searchParams.status" :empty-values="[null, undefined]">
             <el-option label="全部" value=""></el-option>
             <el-option
               v-for="item in statusList"
@@ -49,23 +48,28 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="search()">搜索</el-button>
+          <el-button type="primary" native-type="submit">搜索</el-button>
+          <el-button @click="resetSearch">重置</el-button>
         </el-form-item>
       </el-row>
     </el-form>
-    <el-row type="flex" justify="end">
+    <el-row justify="end">
       <el-col :span="2">
         <el-button type="primary" @click="toEdit(null)" v-if="this.$store.getters.user.isAdmin">新增</el-button>
       </el-col>
       <el-col :span="2">
         <el-button type="info" @click="refresh">刷新</el-button>
       </el-col>
+      <el-col :span="2">
+        <el-button @click="$router.push({ name: 'task-log' })">任务日志</el-button>
+      </el-col>
     </el-row>
     <el-pagination
       background
       layout="prev, pager, next, sizes, total"
       :total="taskTotal"
-      :page-size="20"
+      :page-size="searchParams.page_size"
+      :current-page="searchParams.page"
       @size-change="changePageSize"
       @current-change="changePage"
       @prev-click="changePage"
@@ -77,25 +81,25 @@
       border
       style="width: 100%">
       <el-table-column type="expand">
-        <template slot-scope="scope">
+        <template #default="scope">
           <el-form label-position="left" inline class="demo-table-expand">
             <el-form-item label="任务创建时间:">
-              {{scope.row.created | formatTime}} <br>
+              {{ $formatTime(scope.row.created) }} <br>
             </el-form-item>
             <el-form-item label="任务类型:">
-              {{scope.row.level | formatLevel}} <br>
+              {{ formatLevel(scope.row.level) }} <br>
             </el-form-item>
             <el-form-item label="单实例运行:">
-               {{scope.row.multi | formatMulti}} <br>
+               {{ formatMulti(scope.row.multi) }} <br>
             </el-form-item>
             <el-form-item label="超时时间:">
-              {{scope.row.timeout | formatTimeout}} <br>
+              {{ formatTimeout(scope.row.timeout) }} <br>
             </el-form-item>
             <el-form-item label="重试次数:">
               {{scope.row.retry_times}} <br>
             </el-form-item>
             <el-form-item label="重试间隔:">
-              {{scope.row.retry_interval | formatRetryTimesInterval}}
+              {{ formatRetryTimesInterval(scope.row.retry_interval) }}
             </el-form-item> <br>
             <el-form-item label="任务节点">
               <div v-for="item in scope.row.hosts" :key="item.host_id">
@@ -130,8 +134,8 @@
       width="120">
       </el-table-column>
       <el-table-column label="下次执行时间" width="160">
-        <template slot-scope="scope">
-          {{scope.row.next_run_time | formatTime}}
+        <template #default="scope">
+          {{ $formatTime(scope.row.next_run_time) }}
         </template>
       </el-table-column>
       <el-table-column
@@ -141,25 +145,26 @@
       </el-table-column>
       <el-table-column
         label="状态" v-if="this.isAdmin">
-          <template slot-scope="scope">
+          <template #default="scope">
             <el-switch
               v-if="scope.row.level === 1"
-              v-model="scope.row.status"
+              :model-value="scope.row.status"
               :active-value="1"
-              :inactive-vlaue="0"
+              :inactive-value="0"
+              :loading="pendingStatus.has(scope.row.id)"
               active-color="#13ce66"
-              @change="changeStatus(scope.row)"
+              @update:model-value="changeStatus(scope.row.id, $event)"
               inactive-color="#ff4949">
             </el-switch>
           </template>
       </el-table-column>
       <el-table-column label="状态" v-else>
-        <template slot-scope="scope">
+        <template #default="scope">
           <el-switch
             v-if="scope.row.level === 1"
-            v-model="scope.row.status"
+            :model-value="scope.row.status"
             :active-value="1"
-            :inactive-vlaue="0"
+            :inactive-value="0"
             active-color="#13ce66"
             :disabled="true"
             inactive-color="#ff4949">
@@ -167,7 +172,7 @@
         </template>
       </el-table-column>
       <el-table-column label="操作" width="220" v-if="this.isAdmin">
-        <template slot-scope="scope">
+        <template #default="scope">
           <el-row>
             <el-button type="primary" @click="toEdit(scope.row)">编辑</el-button>
             <el-button type="success" @click="runTask(scope.row)">手动执行</el-button>
@@ -185,16 +190,18 @@
 </template>
 
 <script>
-import taskSidebar from './sidebar'
 import taskService from '../../api/task'
+import listSearch from '../../utils/listSearch'
 
 export default {
   name: 'task-list',
+  mixins: [listSearch({id: String, protocol: String, name: String, tag: String, host_id: Number, status: String})],
   data () {
     return {
       tasks: [],
       hosts: [],
       taskTotal: 0,
+      pendingStatus: new Set(),
       searchParams: {
         page_size: 20,
         page: 1,
@@ -228,16 +235,7 @@ export default {
       ]
     }
   },
-  components: {taskSidebar},
-  created () {
-    const hostId = this.$route.query.host_id
-    if (hostId) {
-      this.searchParams.host_id = hostId
-    }
-
-    this.search()
-  },
-  filters: {
+  methods: {
     formatLevel (value) {
       if (value === 1) {
         return '主任务'
@@ -248,7 +246,7 @@ export default {
       if (value > 0) {
         return value + '秒'
       }
-      return '不限制'
+      return '系统默认（HTTP 300 秒 / Shell 86400 秒）'
     },
     formatRetryTimesInterval (value) {
       if (value > 0) {
@@ -261,14 +259,16 @@ export default {
         return '否'
       }
       return '是'
-    }
-  },
-  methods: {
-    changeStatus (item) {
-      if (item.status) {
-        taskService.enable(item.id)
-      } else {
-        taskService.disable(item.id)
+    },
+    async changeStatus (id, status) {
+      if (this.pendingStatus.has(id)) return
+      this.pendingStatus.add(id)
+      try {
+        const accepted = await (status ? taskService.enable(id) : taskService.disable(id))
+        const row = this.tasks.find(task => task.id === id)
+        if (accepted && row) row.status = status
+      } finally {
+        this.pendingStatus.delete(id)
       }
     },
     formatProtocol (row, col) {
@@ -280,16 +280,8 @@ export default {
       }
       return 'http-post'
     },
-    changePage (page) {
-      this.searchParams.page = page
-      this.search()
-    },
-    changePageSize (pageSize) {
-      this.searchParams.page_size = pageSize
-      this.search()
-    },
     search (callback = null) {
-      taskService.list(this.searchParams, (tasks, hosts) => {
+      taskService.list(this.listSearchApplied, (tasks, hosts) => {
         this.tasks = tasks.data
         this.taskTotal = tasks.total
         this.hosts = hosts

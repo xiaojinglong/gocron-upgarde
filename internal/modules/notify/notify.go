@@ -2,75 +2,71 @@ package notify
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-	"html/template"
+	htmltemplate "html/template"
+	"net/http"
+	"strings"
 	"time"
-
-	"github.com/ouqiang/gocron/internal/modules/logger"
 )
 
 type Message map[string]interface{}
 
-type Notifiable interface {
-	Send(msg Message)
+func taskID(msg Message) int {
+	id, _ := msg["task_id"].(int)
+	return id
 }
 
-var queue = make(chan Message, 100)
-
-func init() {
-	go run()
-}
-
-// 把消息推入队列
-func Push(msg Message) {
-	queue <- msg
-}
-
-func run() {
-	for msg := range queue {
-		// 根据任务配置发送通知
-		taskType, taskTypeOk := msg["task_type"]
-		_, taskReceiverIdOk := msg["task_receiver_id"]
-		_, nameOk := msg["name"]
-		_, outputOk := msg["output"]
-		_, statusOk := msg["status"]
-		if !taskTypeOk || !taskReceiverIdOk || !nameOk || !outputOk || !statusOk {
-			logger.Errorf("#notify#参数不完整#%+v", msg)
-			continue
-		}
-		msg["content"] = fmt.Sprintf("============\n============\n============\n任务名称: %s\n状态: %s\n输出:\n %s\n", msg["name"], msg["status"], msg["output"])
-		logger.Debugf("%+v", msg)
-		switch taskType.(int8) {
-		case 1:
-			// 邮件
-			mail := Mail{}
-			go mail.Send(msg)
-		case 2:
-			// Slack
-			slack := Slack{}
-			go slack.Send(msg)
-		case 3:
-			// WebHook
-			webHook := WebHook{}
-			go webHook.Send(msg)
-		}
-		time.Sleep(1 * time.Second)
+func templateValues(msg Message) map[string]interface{} {
+	return map[string]interface{}{
+		"TaskId": msg["task_id"], "TaskName": msg["name"], "Status": msg["status"],
+		"Result": msg["output"], "Remark": msg["remark"],
 	}
 }
 
-func parseNotifyTemplate(notifyTemplate string, msg Message) string {
-	tmpl, err := template.New("notify").Parse(notifyTemplate)
+func parseNotifyTemplate(notifyTemplate string, msg Message) (string, error) {
+	tmpl, err := htmltemplate.New("notify").Option("missingkey=error").Parse(notifyTemplate)
 	if err != nil {
-		return fmt.Sprintf("解析通知模板失败: %s", err)
+		return "", err
 	}
 	var buf bytes.Buffer
-	tmpl.Execute(&buf, map[string]interface{}{
-		"TaskId":   msg["task_id"],
-		"TaskName": msg["name"],
-		"Status":   msg["status"],
-		"Result":   msg["output"],
-		"Remark": msg["remark"],
-	})
+	if err := tmpl.Execute(&buf, templateValues(msg)); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
 
-	return buf.String()
+var notificationHTTP = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func postJSON(url, body string) (bool, error) {
+	return postJSONWithKey(context.Background(), url, body, "")
+}
+
+func postJSONWithKey(ctx context.Context, url, body, key string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
+		return false, fmt.Errorf("invalid notification URL")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "golang/gocron")
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	resp, err := notificationHTTP.Do(req)
+	if err != nil {
+		// net/http errors can include URL credentials; never return or log the raw error.
+		return true, fmt.Errorf("HTTP request failed")
+	}
+	defer resp.Body.Close()
+	status := resp.StatusCode
+	if status >= 200 && status < 300 {
+		return false, nil
+	}
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500,
+		fmt.Errorf("HTTP status %d", status)
 }

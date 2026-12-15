@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ type Task struct {
 	NotifyType       int8                 `json:"notify_type" xorm:"tinyint notnull default 0"`               // 通知类型 1: 邮件 2: slack 3: webhook
 	NotifyReceiverId string               `json:"notify_receiver_id" xorm:"varchar(256) notnull default '' "` // 通知接受者ID, setting表主键ID，多个ID逗号分隔
 	NotifyKeyword    string               `json:"notify_keyword" xorm:"varchar(128) notnull default '' "`
+	DisableExecutionLog bool `json:"disable_execution_log" xorm:"bool notnull default false"`
 	Tag              string               `json:"tag" xorm:"varchar(32) notnull default ''"`
 	Remark           string               `json:"remark" xorm:"varchar(100) notnull default ''"` // 备注
 	Status           Status               `json:"status" xorm:"tinyint notnull index default 0"` // 状态 1:正常 0:停止
@@ -71,7 +73,11 @@ func taskHostTableName() []string {
 
 // 新增
 func (task *Task) Create() (insertId int, err error) {
-	_, err = Db.Insert(task)
+	return task.create(Db)
+}
+
+func (task *Task) create(session xorm.Interface) (insertId int, err error) {
+	_, err = session.Insert(task)
 	if err == nil {
 		insertId = task.Id
 	}
@@ -80,11 +86,60 @@ func (task *Task) Create() (insertId int, err error) {
 }
 
 func (task *Task) UpdateBean(id int) (int64, error) {
-	return Db.ID(id).
+	return task.updateBean(Db, id)
+}
+
+func (task *Task) updateBean(session xorm.Interface, id int) (int64, error) {
+	return session.ID(id).
 		Cols(`name,spec,protocol,command,timeout,multi,
-			retry_times,retry_interval,remark,notify_status,
-			notify_type,notify_receiver_id, dependency_task_id, dependency_status, tag,http_method, notify_keyword`).
+			level,retry_times,retry_interval,remark,notify_status,
+			notify_type,notify_receiver_id, dependency_task_id, dependency_status, tag,http_method, notify_keyword,disable_execution_log`).
 		Update(task)
+}
+
+var ErrTaskNotFound = errors.New("task does not exist")
+var ErrInvalidTaskHosts = errors.New("invalid task hosts")
+
+// SaveWithHosts changes both the task definition and its host assignments or
+// neither. It returns the committed snapshot used for scheduler reconciliation.
+func (task *Task) SaveWithHosts(id int, hostIDs []int) (Task, error) {
+	var saved Task
+	_, err := Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+		if task.Protocol == TaskRPC {
+			if err := validateTaskHosts(session, hostIDs); err != nil {
+				return nil, err
+			}
+		} else {
+			hostIDs = nil
+		}
+		if id == 0 {
+			var err error
+			id, err = task.create(session)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if _, err := task.updateBean(session, id); err != nil {
+				return nil, err
+			}
+		}
+		found, err := session.ID(id).Get(&saved)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, ErrTaskNotFound
+		}
+		if err := new(TaskHost).replace(session, id, hostIDs); err != nil {
+			return nil, err
+		}
+		saved.Hosts, err = new(TaskHost).getHosts(session, id)
+		if err == nil && saved.Protocol == TaskRPC && len(saved.Hosts) != len(hostIDs) {
+			err = fmt.Errorf("%w: one or more hosts no longer exist", ErrInvalidTaskHosts)
+		}
+		return nil, err
+	})
+	return saved, err
 }
 
 // 更新
@@ -92,9 +147,44 @@ func (task *Task) Update(id int, data CommonMap) (int64, error) {
 	return Db.Table(task).ID(id).Update(data)
 }
 
+// SetStatus returns the scheduler's snapshot from the same transaction as the
+// status change, so a failed detail read cannot leave an unreported edit.
+func (task *Task) SetStatus(id int, status Status) (Task, error) {
+	var saved Task
+	_, err := Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+		if _, err := session.Table(task).ID(id).Update(CommonMap{"status": status}); err != nil {
+			return nil, err
+		}
+		found, err := session.ID(id).Get(&saved)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, ErrTaskNotFound
+		}
+		if status == Enabled && saved.Level == TaskLevelParent {
+			saved.Hosts, err = new(TaskHost).getHosts(session, id)
+			if err == nil && saved.Protocol == TaskRPC && len(saved.Hosts) == 0 {
+				err = fmt.Errorf("%w: select at least one host", ErrInvalidTaskHosts)
+			}
+		}
+		return nil, err
+	})
+	return saved, err
+}
+
 // 删除
 func (task *Task) Delete(id int) (int64, error) {
-	return Db.Id(id).Delete(task)
+	var affected int64
+	_, err := Db.Transaction(func(session *xorm.Session) (interface{}, error) {
+		var err error
+		affected, err = session.ID(id).Delete(task)
+		if err != nil {
+			return nil, err
+		}
+		return nil, new(TaskHost).remove(session, id)
+	})
+	return affected, err
 }
 
 // 禁用

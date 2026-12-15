@@ -1,50 +1,35 @@
 package notify
 
 import (
-	"html"
-	"time"
-
-	"github.com/ouqiang/gocron/internal/models"
-	"github.com/ouqiang/gocron/internal/modules/httpclient"
-	"github.com/ouqiang/gocron/internal/modules/logger"
-	"github.com/ouqiang/gocron/internal/modules/utils"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"text/template"
 )
 
-type WebHook struct{}
-
-func (webHook *WebHook) Send(msg Message) {
-	model := new(models.Setting)
-	webHookSetting, err := model.Webhook()
+// Escape string interpolations for the existing template convention (values
+// inside JSON quotes). Keep numeric values typed for unquoted placeholders.
+func renderWebhookTemplate(source string, msg Message) ([]byte, error) {
+	tmpl, err := template.New("webhook").Option("missingkey=error").Parse(source)
 	if err != nil {
-		logger.Error("#webHook#从数据库获取webHook配置失败", err)
-		return
+		return nil, errors.New("cannot parse template")
 	}
-	if webHookSetting.Url == "" {
-		logger.Error("#webHook#webhook-url为空")
-		return
-	}
-	logger.Debugf("%+v", webHookSetting)
-	msg["name"] = utils.EscapeJson(msg["name"].(string))
-	msg["output"] = utils.EscapeJson(msg["output"].(string))
-	msg["content"] = parseNotifyTemplate(webHookSetting.Template, msg)
-	msg["content"] = html.UnescapeString(msg["content"].(string))
-	webHook.send(msg, webHookSetting.Url)
-}
-
-func (webHook *WebHook) send(msg Message, url string) {
-	content := msg["content"].(string)
-	timeout := 30
-	maxTimes := 3
-	i := 0
-	for i < maxTimes {
-		resp := httpclient.PostJson(url, content, timeout)
-		if resp.StatusCode == 200 {
-			break
-		}
-		i += 1
-		time.Sleep(2 * time.Second)
-		if i < maxTimes {
-			logger.Errorf("webHook#发送消息失败#%s#消息内容-%s", resp.Body, msg["content"])
+	values := templateValues(msg)
+	for key, value := range values {
+		if text, ok := value.(string); ok {
+			encoded, err := json.Marshal(text)
+			if err != nil {
+				return nil, errors.New("cannot encode template value")
+			}
+			values[key] = string(encoded[1 : len(encoded)-1])
 		}
 	}
+	var body bytes.Buffer
+	if err := tmpl.Execute(&body, values); err != nil {
+		return nil, errors.New("cannot render template")
+	}
+	if !json.Valid(body.Bytes()) {
+		return nil, errors.New("rendered template is not valid JSON")
+	}
+	return body.Bytes(), nil
 }

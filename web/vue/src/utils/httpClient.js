@@ -1,5 +1,5 @@
 import axios from 'axios'
-import {Message} from 'element-ui'
+import { ElMessage as Message } from 'element-plus'
 import router from '../router/index'
 import store from '../store/index'
 import Qs from 'qs'
@@ -11,8 +11,9 @@ const SUCCESS_CODE = 0
 const AUTH_ERROR_CODE = 401
 // 应用未安装
 const APP_NOT_INSTALL_CODE = 801
+const formHeaders = { 'Content-Type': 'application/x-www-form-urlencoded' }
 
-axios.defaults.baseURL = 'api'
+axios.defaults.baseURL = '/api'
 axios.defaults.timeout = 10000
 axios.defaults.responseType = 'json'
 axios.interceptors.request.use(config => {
@@ -37,7 +38,7 @@ axios.interceptors.response.use(data => {
 })
 
 function handle (promise, next) {
-  promise.then((res) => successCallback(res, next))
+  return promise.then((res) => successCallback(res, next))
     .catch((error) => failureCallback(error))
 }
 
@@ -64,24 +65,23 @@ function checkResponseCode (code, msg) {
 
 function successCallback (res, next) {
   if (!checkResponseCode(res.data.code, res.data.message)) {
-    return
+    return false
   }
-  if (!next) {
-    return
-  }
-  next(res.data.data, res.data.code, res.data.message)
+  next?.(res.data.data, res.data.code, res.data.message)
+  return true
 }
 
 function failureCallback (error) {
   Message.error({
     message: '请求失败 - ' + error
   })
+  return false
 }
 
 export default {
   get (uri, params, next) {
     const promise = axios.get(uri, {params})
-    handle(promise, next)
+    return handle(promise, next)
   },
 
   batchGet (uriGroup, next) {
@@ -108,12 +108,34 @@ export default {
 
   post (uri, data, next) {
     const promise = axios.post(uri, Qs.stringify(data), {
-      headers: {
-        post: {
-          'Content-Type': 'application/x-www-form-urlencoded'
-        }
-      }
+      headers: formHeaders
     })
-    handle(promise, next)
+    return handle(promise, next)
+  },
+
+  async postDownload (uri, data, mediaType) {
+    const response = await axios.post(uri, Qs.stringify(data), {
+      headers: formHeaders,
+      responseType: 'blob',
+      timeout: 180000,
+      validateStatus: () => true
+    })
+    const {data: blob, status, headers} = response
+    const type = blob?.type.split(';', 1)[0].trim()
+    if (status === 200 && type === mediaType && blob.size > 0) {
+      return {blob, disposition: headers['content-disposition']}
+    }
+    // The ordinary JSON envelope (including session errors) arrives as a Blob here.
+    if (type === 'application/json' && blob.size < 65536) {
+      const result = await blob.text().then(JSON.parse).catch(() => null)
+      if ([AUTH_ERROR_CODE, APP_NOT_INSTALL_CODE].includes(result?.code)) {
+        checkResponseCode(result.code, result.message)
+        return {redirected: true}
+      }
+      if (result?.code && typeof result.message === 'string' && result.message.trim()) {
+        return {error: result.message}
+      }
+    }
+    throw new Error('Unexpected download response')
   }
 }

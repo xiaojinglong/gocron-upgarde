@@ -1,0 +1,151 @@
+package models
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/go-xorm/xorm"
+)
+
+const (
+	standalonePlatformColumn = "standalone_platform"
+	nodeCertColumn           = "node_cert_fingerprint"
+	previousNodeCertColumn   = "previous_node_cert_fingerprint"
+	previousNodeKeyColumn    = "previous_node_key_ciphertext"
+	graceUntilColumn         = "grace_until"
+)
+
+var (
+	ErrStandaloneIdentityRequired = errors.New("standalone node requires a replacement executable")
+	ErrNotStandaloneHost          = errors.New("host is not a standalone node")
+	ErrStandaloneGraceActive      = errors.New("standalone node replacement grace period is active")
+)
+
+func (*Migration) EnsureStandaloneHostSchema(engine *xorm.Engine) error {
+	for _, col := range []struct{ name, definition string }{
+		{standalonePlatformColumn, "VARCHAR(16) NOT NULL DEFAULT ''"},
+		{nodeCertColumn, "VARCHAR(64) NOT NULL DEFAULT ''"},
+		{previousNodeCertColumn, "VARCHAR(64) NOT NULL DEFAULT ''"},
+		{previousNodeKeyColumn, "VARCHAR(160) NOT NULL DEFAULT ''"},
+		{graceUntilColumn, "BIGINT NOT NULL DEFAULT 0"},
+	} {
+		if err := addMigrationColumn(engine, &Host{}, col.name, col.definition); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// StandaloneHost captures the exact endpoint, platform and key epoch. Its
+// private snapshot prevents callers from altering the replacement predicate.
+type StandaloneHost struct {
+	host Host
+}
+
+func GetStandaloneHost(id int) (*StandaloneHost, error) {
+	host, err := findNodeKeyRotationHost(id)
+	if err != nil {
+		return nil, err
+	}
+	if host.StandalonePlatform == "" {
+		return nil, ErrNotStandaloneHost
+	}
+	if host.PendingNodeKeyCiphertext != "" || host.NodeKeyRotationGeneration >= math.MaxInt64 {
+		return nil, ErrHostNodeKeyRotationConflict
+	}
+	return &StandaloneHost{host: *host}, nil
+}
+
+func (s *StandaloneHost) Endpoint() (string, int, string) {
+	return s.host.Name, s.host.Port, s.host.StandalonePlatform
+}
+
+// ReplaceNodeKeyWithGrace builds outside a transaction. Start the hour only
+// once packaging succeeds. Immediate reissuance discards both prior identities.
+func (s *StandaloneHost) ReplaceNodeKeyWithGrace(ctx context.Context, secret string, key [nodeKeySize]byte, fingerprint string, immediate bool, build func() error) error {
+	defer clear(key[:])
+	h := s.host
+	if !immediate && h.GraceUntil > time.Now().Unix() {
+		return ErrStandaloneGraceActive
+	}
+	if digest, err := hex.DecodeString(fingerprint); err != nil || len(digest) != sha256.Size || strings.ToLower(fingerprint) != fingerprint {
+		return errors.New("invalid standalone certificate fingerprint")
+	}
+	aead, err := nodeKeyAEAD(secret)
+	if err != nil {
+		return err
+	}
+	envelope, err := sealNodeKey(h.Id, aead, key[:])
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := build(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	changes := clearedStandaloneGrace()
+	changes[nodeKeyColumn] = envelope
+	changes[nodeKeyGenerationColumn] = h.NodeKeyRotationGeneration + 1
+	changes[nodeCertColumn] = fingerprint
+	if !immediate && h.NodeKeyCiphertext != "" {
+		changes[previousNodeKeyColumn] = h.NodeKeyCiphertext
+		changes[previousNodeCertColumn] = h.NodeCertFingerprint
+		changes[graceUntilColumn] = time.Now().Add(time.Hour).Unix()
+	}
+	return expectNodeKeyTransition(Db.Table(&Host{}).ID(h.Id).
+		Where("name = ? AND port = ? AND "+standalonePlatformColumn+" = ? AND "+
+			nodeKeyColumn+" = ? AND "+nodeKeyGenerationColumn+" = ? AND "+pendingNodeKeyColumn+" = '' AND "+
+			nodeCertColumn+" = ? AND "+graceUntilColumn+" = ?",
+			h.Name, h.Port, h.StandalonePlatform, h.NodeKeyCiphertext, h.NodeKeyRotationGeneration, h.NodeCertFingerprint, h.GraceUntil).
+		Update(changes))
+}
+
+// LookupPreviousStandaloneTarget rechecks the live generation and deadline
+// independently of the cleanup timer. An empty previous pin means a legacy node.
+func LookupPreviousStandaloneTarget(id int, generation int64, appSecret string) (*Host, []byte, error) {
+	h, err := findNodeKeyRotationHost(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if h.StandalonePlatform == "" || generation <= 0 || generation != h.NodeKeyRotationGeneration || h.GraceUntil <= time.Now().Unix() {
+		return nil, nil, ErrHostNodeKeyRotationConflict
+	}
+	key, err := openNodeKey(h.Id, appSecret, h.PreviousNodeKeyCiphertext)
+	if err != nil {
+		return nil, nil, err
+	}
+	h.omitNodeKeyEnvelopes()
+	return h, key, nil
+}
+
+func clearedStandaloneGrace() map[string]any {
+	return map[string]any{previousNodeKeyColumn: "", previousNodeCertColumn: "", graceUntilColumn: int64(0)}
+}
+
+func EndStandaloneGrace(id int, generation int64) error {
+	if id < 1 || id > math.MaxInt16 {
+		return ErrHostNodeNotFound
+	}
+	if generation <= 0 {
+		return ErrHostNodeKeyRotationConflict
+	}
+	return expectNodeKeyTransition(Db.Table(&Host{}).ID(id).
+		Where(standalonePlatformColumn+" <> '' AND "+nodeKeyGenerationColumn+" = ? AND "+graceUntilColumn+" > ?", generation, time.Now().Unix()).
+		Update(clearedStandaloneGrace()))
+}
+
+func CleanupExpiredStandaloneGrace() (int64, error) {
+	return Db.Table(&Host{}).
+		Where(standalonePlatformColumn+" <> '' AND "+graceUntilColumn+" > 0 AND "+graceUntilColumn+" <= ?", time.Now().Unix()).
+		Update(clearedStandaloneGrace())
+}

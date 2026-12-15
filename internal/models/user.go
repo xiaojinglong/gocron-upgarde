@@ -1,34 +1,59 @@
 package models
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"strings"
 	"time"
 
+	"github.com/go-xorm/xorm"
 	"github.com/ouqiang/gocron/internal/modules/utils"
+	"golang.org/x/crypto/bcrypt"
 )
 
-const PasswordSaltLength = 6
+const (
+	legacyPasswordSaltLength = 6
+	passwordHashPrefix       = "bcrypt-sha256:"
+)
 
 // 用户model
 type User struct {
-	Id        int       `json:"id" xorm:"pk autoincr notnull "`
-	Name      string    `json:"name" xorm:"varchar(32) notnull unique"`              // 用户名
-	Password  string    `json:"-" xorm:"char(32) notnull "`                          // 密码
-	Salt      string    `json:"-" xorm:"char(6) notnull "`                           // 密码盐值
-	Email     string    `json:"email" xorm:"varchar(50) notnull unique default '' "` // 邮箱
-	Created   time.Time `json:"created" xorm:"datetime notnull created"`
-	Updated   time.Time `json:"updated" xorm:"datetime updated"`
-	IsAdmin   int8      `json:"is_admin" xorm:"tinyint notnull default 0"` // 是否是管理员 1:管理员 0:普通用户
-	Status    Status    `json:"status" xorm:"tinyint notnull default 1"`   // 1: 正常 0:禁用
-	BaseModel `json:"-" xorm:"-"`
+	Id          int       `json:"id" xorm:"pk autoincr notnull "`
+	Name        string    `json:"name" xorm:"varchar(32) notnull unique"` // 用户名
+	Password    string    `json:"-" xorm:"varchar(128) notnull"`          // 密码
+	Salt        string    `json:"-" xorm:"char(6) notnull "`              // 密码盐值
+	AuthVersion string    `json:"-" xorm:"'auth_version' varchar(32) notnull default ''"`
+	Email       string    `json:"email" xorm:"varchar(50) notnull unique default '' "` // 邮箱
+	Created     time.Time `json:"created" xorm:"datetime notnull created"`
+	Updated     time.Time `json:"updated" xorm:"datetime updated"`
+	IsAdmin     int8      `json:"is_admin" xorm:"tinyint notnull default 0"` // 是否是管理员 1:管理员 0:普通用户
+	Status      Status    `json:"status" xorm:"tinyint notnull default 1"`   // 1: 正常 0:禁用
+	BaseModel   `json:"-" xorm:"-"`
 }
 
 // 新增
-func (user *User) Create() (insertId int, err error) {
-	user.Status = Enabled
-	user.Salt = user.generateSalt()
-	user.Password = user.encryptPassword(user.Password, user.Salt)
+func (user *User) Create() (int, error) {
+	return user.CreateWithEngine(Db)
+}
 
-	_, err = Db.Insert(user)
+// CreateWithEngine inserts the account using the installation database engine.
+func (user *User) CreateWithEngine(engine *xorm.Engine) (insertId int, err error) {
+	hash, err := hashPassword(user.Password)
+	if err != nil {
+		return 0, err
+	}
+	version, err := newAuthVersion()
+	if err != nil {
+		return 0, err
+	}
+	user.Status = Enabled
+	user.Salt = ""
+	user.Password = hash
+	user.AuthVersion = version
+
+	_, err = engine.Insert(user)
 	if err == nil {
 		insertId = user.Id
 	}
@@ -38,19 +63,41 @@ func (user *User) Create() (insertId int, err error) {
 
 // 更新
 func (user *User) Update(id int, data CommonMap) (int64, error) {
-	return Db.Table(user).ID(id).Update(data)
+	fields, err := versionedAccountFields(data)
+	if err != nil {
+		return 0, err
+	}
+	return Db.Table(user).ID(id).Update(fields)
 }
 
 func (user *User) UpdatePassword(id int, password string) (int64, error) {
-	salt := user.generateSalt()
-	safePassword := user.encryptPassword(password, salt)
+	hash, err := hashPassword(password)
+	if err != nil {
+		return 0, err
+	}
+	return user.Update(id, CommonMap{"password": hash, "salt": ""})
+}
 
-	return user.Update(id, CommonMap{"password": safePassword, "salt": salt})
+// ChangePassword checks the exact account and rejects a concurrent credential or
+// security-state change instead of overwriting it with a stale request.
+func (user *User) ChangePassword(id int, oldPassword, newPassword string) (bool, error) {
+	account := new(User)
+	found, err := Db.ID(id).Where("status = ?", Enabled).Get(account)
+	if err != nil || !found || !account.matchesPassword(oldPassword) {
+		return false, err
+	}
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return false, err
+	}
+	return account.replaceCredential(hash)
 }
 
 // 删除
 func (user *User) Delete(id int) (int64, error) {
-	return Db.Id(id).Delete(user)
+	// XORM uses nonzero bean fields as extra delete predicates. Use only the ID,
+	// because the receiver may hold a previous password or account version.
+	return Db.ID(id).Delete(new(User))
 }
 
 // 禁用
@@ -66,13 +113,26 @@ func (user *User) Enable(id int) (int64, error) {
 // 验证用户名和密码
 func (user *User) Match(username, password string) bool {
 	where := "(name = ? OR email = ?) AND status =? "
-	_, err := Db.Where(where, username, username, Enabled).Get(user)
-	if err != nil {
+	account := new(User)
+	found, err := Db.Where(where, username, username, Enabled).Get(account)
+	if err != nil || !found || !account.matchesPassword(password) {
 		return false
 	}
-	hashPassword := user.encryptPassword(password, user.Salt)
-
-	return hashPassword == user.Password
+	if account.isLegacyPassword() || account.AuthVersion == "" {
+		hash := account.Password
+		if account.isLegacyPassword() {
+			hash, err = hashPassword(password)
+			if err != nil {
+				return false
+			}
+		}
+		updated, err := account.replaceCredential(hash)
+		if err != nil || !updated {
+			return false
+		}
+	}
+	*user = *account
+	return true
 }
 
 // 获取用户详情
@@ -112,12 +172,74 @@ func (user *User) Total() (int64, error) {
 	return Db.Count(user)
 }
 
-// 密码加密
-func (user *User) encryptPassword(password, salt string) string {
-	return utils.Md5(password + salt)
+// Bcrypt only consumes up to 72 bytes. Domain-separated SHA-256 preserves
+// verification of longer legacy passwords without silently ignoring a suffix.
+func bcryptInput(password string) []byte {
+	sum := sha256.Sum256([]byte("gocron/password/bcrypt-sha256/v1\x00" + password))
+	return []byte(hex.EncodeToString(sum[:]))
 }
 
-// 生成密码盐值
-func (user *User) generateSalt() string {
-	return utils.RandString(PasswordSaltLength)
+func hashPassword(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword(bcryptInput(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return passwordHashPrefix + string(hash), nil
+}
+
+func (user *User) isLegacyPassword() bool {
+	return len(user.Password) == 32 && len(user.Salt) == legacyPasswordSaltLength
+}
+
+// MatchesBootstrapPassword verifies an existing setup account without modifying it.
+func (user *User) MatchesBootstrapPassword(password string) bool {
+	return user.Id > 0 && user.Status == Enabled && user.IsAdmin == 1 && user.matchesPassword(password)
+}
+
+func (user *User) matchesPassword(password string) bool {
+	if user.isLegacyPassword() {
+		return subtle.ConstantTimeCompare([]byte(user.Password), []byte(utils.Md5(password+user.Salt))) == 1
+	}
+	if hash, ok := strings.CutPrefix(user.Password, passwordHashPrefix); ok {
+		return bcrypt.CompareHashAndPassword([]byte(hash), bcryptInput(password)) == nil
+	}
+	return false
+}
+
+func newAuthVersion() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(value[:]), nil
+}
+
+func versionedAccountFields(data CommonMap) (CommonMap, error) {
+	version, err := newAuthVersion()
+	if err != nil {
+		return nil, err
+	}
+	fields := make(CommonMap, len(data)+1)
+	for key, val := range data {
+		fields[key] = val
+	}
+	fields["auth_version"] = version
+	return fields, nil
+}
+
+func (user *User) replaceCredential(hash string) (bool, error) {
+	fields, err := versionedAccountFields(CommonMap{"password": hash, "salt": ""})
+	if err != nil {
+		return false, err
+	}
+	changed, err := Db.Table(user).ID(user.Id).
+		Where("password = ? AND salt = ? AND auth_version = ? AND status = ?", user.Password, user.Salt, user.AuthVersion, Enabled).
+		Update(fields)
+	if err != nil || changed != 1 {
+		return false, err
+	}
+	user.Password = hash
+	user.Salt = ""
+	user.AuthVersion = fields["auth_version"].(string)
+	return true, nil
 }

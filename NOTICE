@@ -1,0 +1,11 @@
+GoCron — independent refactoring and upgrade of gocron
+
+Original project: github.com/ouqiang/gocron
+Upstream: https://github.com/ouqiang/gocron
+Copyright (c) 2017 qiang.ou
+Original license: MIT (see LICENSE; retained verbatim)
+
+This distribution contains modifications and is not an official upstream
+release. See docs/changes.md for changes relative to the local baseline.
+Third-party works retain their own licenses and copyright notices; see
+THIRD_PARTY_NOTICES.md and docs/licenses/.

@@ -8,6 +8,7 @@ import (
 	"io/ioutil"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ouqiang/gocron/internal/modules/logger"
 	"github.com/ouqiang/gocron/internal/modules/setting"
@@ -25,7 +26,7 @@ var (
 	// AppConfig 配置文件
 	AppConfig string // 应用配置文件
 	// Installed 应用是否已安装
-	Installed bool // 应用是否安装过
+	Installed atomic.Bool
 	// Setting 应用配置
 	Setting *setting.Setting // 应用配置
 	// VersionId 版本号
@@ -47,7 +48,7 @@ func InitEnv(versionString string) {
 	AppConfig = filepath.Join(ConfDir, "/app.ini")
 	VersionFile = filepath.Join(ConfDir, "/.version")
 	createDirIfNotExists(ConfDir, LogDir)
-	Installed = IsInstalled()
+	Installed.Store(IsInstalled())
 	VersionId = ToNumberVersion(versionString)
 }
 
@@ -63,12 +64,12 @@ func IsInstalled() bool {
 
 // CreateInstallLock 创建安装锁文件
 func CreateInstallLock() error {
-	_, err := os.Create(filepath.Join(ConfDir, "/install.lock"))
+	file, err := os.OpenFile(filepath.Join(ConfDir, "/install.lock"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		logger.Error("创建安装锁文件conf/install.lock失败")
+		return err
 	}
-
-	return err
+	return file.Close()
 }
 
 // UpdateVersionFile 更新应用版本号文件

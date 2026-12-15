@@ -2,6 +2,8 @@ package setting
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 
 	"github.com/ouqiang/gocron/internal/modules/logger"
 	"github.com/ouqiang/gocron/internal/modules/utils"
@@ -36,6 +38,9 @@ type Setting struct {
 
 	ConcurrencyQueue int
 	AuthSecret       string
+	// NodeKeyStorageSecret is empty when auth_secret is not persisted. Unlike
+	// JWT sessions, encrypted node keys must survive process restarts.
+	NodeKeyStorageSecret string `json:"-"`
 }
 
 // 读取配置
@@ -56,6 +61,9 @@ func Read(filename string) (*Setting, error) {
 	s.Db.Database = section.Key("db.database").MustString("gocron")
 	s.Db.Prefix = section.Key("db.prefix").MustString("")
 	s.Db.Charset = section.Key("db.charset").MustString("utf8")
+	if s.Db.Engine == "mysql" {
+		s.Db.Charset = "utf8mb4"
+	}
 	s.Db.MaxIdleConns = section.Key("db.max.idle.conns").MustInt(30)
 	s.Db.MaxOpenConns = section.Key("db.max.open.conns").MustInt(100)
 
@@ -66,6 +74,7 @@ func Read(filename string) (*Setting, error) {
 	s.ApiSignEnable = section.Key("api.sign.enable").MustBool(true)
 	s.ConcurrencyQueue = section.Key("concurrency.queue").MustInt(500)
 	s.AuthSecret = section.Key("auth_secret").MustString("")
+	s.NodeKeyStorageSecret = s.AuthSecret
 	if s.AuthSecret == "" {
 		s.AuthSecret = utils.RandAuthToken()
 	}
@@ -74,6 +83,13 @@ func Read(filename string) (*Setting, error) {
 	s.CAFile = section.Key("ca_file").MustString("")
 	s.CertFile = section.Key("cert_file").MustString("")
 	s.KeyFile = section.Key("key_file").MustString("")
+	// Deployment can require mutual TLS independently of the installation UI.
+	if dir := os.Getenv("GOCRON_RPC_TLS_DIR"); dir != "" {
+		s.EnableTLS = true
+		s.CAFile = filepath.Join(dir, "ca.pem")
+		s.CertFile = filepath.Join(dir, "cert.pem")
+		s.KeyFile = filepath.Join(dir, "key.pem")
+	}
 
 	if s.EnableTLS {
 		if !utils.FileExist(s.CAFile) {
@@ -114,7 +130,21 @@ func Write(config []string, filename string) error {
 		}
 		i += 2
 	}
-	err = file.SaveTo(filename)
-
-	return err
+	tmp, err := os.CreateTemp(filepath.Dir(filename), ".app-config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := file.WriteTo(tmp); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filename)
 }

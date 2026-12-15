@@ -3,7 +3,7 @@ import httpClient from '../utils/httpClient'
 export default {
   // 任务列表
   list (query, callback) {
-    httpClient.get('/host', query, callback)
+    return httpClient.get('/host', query, callback)
   },
 
   all (query, callback) {
@@ -15,7 +15,27 @@ export default {
   },
 
   update (data, callback) {
-    httpClient.post('/host/store', data, callback)
+    return httpClient.post('/host/store', data, callback)
+  },
+
+  createBundle ({name, alias, port, remark}, platform) {
+    return httpClient.postDownload('/host/create-bundle', {name, alias, port, remark, platform}, 'application/zip')
+  },
+
+  createStandalone ({name, alias, port, remark}, platform) {
+    return httpClient.postDownload('/host/create-standalone', {name, alias, port, remark, platform}, 'application/octet-stream')
+  },
+
+  replaceStandalone (id, minutes) {
+    return httpClient.postDownload(`/host/replace-standalone/${id}`, {grace_minutes: minutes}, 'application/octet-stream')
+  },
+
+  endGrace (id, generation) {
+    return httpClient.post(`/host/end-grace/${id}`, {generation})
+  },
+
+  rotateKey (id, callback) {
+    return httpClient.post(`/host/rotate-key/${id}`, {}, callback)
   },
 
   remove (id, callback) {

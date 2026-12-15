@@ -1,8 +1,4 @@
 <template>
-  <el-container>
-    <system-sidebar></system-sidebar>
-    <el-main>
-      <notification-tab></notification-tab>
       <el-form ref="form" :model="form" :rules="formRules" label-width="100px" style="width: 700px;">
         <el-alert
           title="通知内容推送到指定URL, POST请求, 设置Header[ Content-Type: application/json]"
@@ -24,13 +20,9 @@
           <el-button type="primary" @click="submit()">保存</el-button>
         </el-form-item>
       </el-form>
-    </el-main>
-  </el-container>
 </template>
 
 <script>
-import systemSidebar from '../sidebar'
-import notificationTab from './tab'
 import notificationService from '../../../api/notification'
 export default {
   name: 'notification-webhook',
@@ -50,7 +42,6 @@ export default {
       }
     }
   },
-  components: {notificationTab, systemSidebar},
   created () {
     this.init()
   },

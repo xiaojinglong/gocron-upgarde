@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dgrijalva/jwt-go"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/ouqiang/gocron/internal/models"
 	"github.com/ouqiang/gocron/internal/modules/app"
 	"github.com/ouqiang/gocron/internal/modules/logger"
@@ -15,6 +15,14 @@ import (
 )
 
 const tokenDuration = 4 * time.Hour
+
+const tokenIssuer = "gocron"
+
+type sessionClaims struct {
+	jwt.RegisteredClaims
+	UID         int    `json:"uid"`
+	AuthVersion string `json:"auth_version"`
+}
 
 // UserForm 用户表单
 type UserForm struct {
@@ -33,11 +41,11 @@ func Index(ctx *macaron.Context) string {
 	userModel := new(models.User)
 	users, err := userModel.List(queryParams)
 	if err != nil {
-		logger.Error(err)
+		return base.ListFailure("user", err)
 	}
 	total, err := userModel.Total()
 	if err != nil {
-		logger.Error(err)
+		return base.ListFailure("user", err)
 	}
 
 	jsonResp := utils.JsonResponse{}
@@ -209,12 +217,12 @@ func UpdateMyPassword(ctx *macaron.Context) string {
 		return json.CommonFailure("原密码与新密码不能相同")
 	}
 	userModel := new(models.User)
-	if !userModel.Match(Username(ctx), oldPassword) {
-		return json.CommonFailure("原密码输入错误")
-	}
-	_, err := userModel.UpdatePassword(Uid(ctx), newPassword)
+	changed, err := userModel.ChangePassword(Uid(ctx), oldPassword, newPassword)
 	if err != nil {
 		return json.CommonFailure("修改失败")
+	}
+	if !changed {
+		return json.CommonFailure("原密码输入错误或账户已变更")
 	}
 
 	return json.Success("修改成功", nil)
@@ -222,9 +230,15 @@ func UpdateMyPassword(ctx *macaron.Context) string {
 
 // ValidateLogin 验证用户登录
 func ValidateLogin(ctx *macaron.Context) string {
+	json := utils.JsonResponse{}
+	// Only accept CAPTCHA fields from the POST form, never the query string.
+	if ctx.Req.ParseForm() != nil || !loginCaptchas.consume(
+		ctx.Req.PostForm.Get("captcha_id"), strings.TrimSpace(ctx.Req.PostForm.Get("captcha_code")), time.Now(),
+	) {
+		return json.CommonFailure("验证码错误或已失效，请刷新后重试")
+	}
 	username := ctx.QueryTrim("username")
 	password := ctx.QueryTrim("password")
-	json := utils.JsonResponse{}
 	if username == "" || password == "" {
 		return json.CommonFailure("用户名、密码不能为空")
 	}
@@ -300,39 +314,54 @@ func IsAdmin(ctx *macaron.Context) bool {
 
 // 生成jwt
 func generateToken(user *models.User) (string, error) {
-	token := jwt.New(jwt.SigningMethodHS256)
-	claims := make(jwt.MapClaims)
-	claims["exp"] = time.Now().Add(tokenDuration).Unix()
-	claims["uid"] = user.Id
-	claims["iat"] = time.Now().Unix()
-	claims["issuer"] = "gocron"
-	claims["username"] = user.Name
-	claims["is_admin"] = user.IsAdmin
-	token.Claims = claims
-
+	if app.Setting.AuthSecret == "" || user.Id <= 0 || user.Status != models.Enabled || user.AuthVersion == "" {
+		return "", errors.New("missing active account or signing configuration")
+	}
+	now := time.Now()
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(now.Add(tokenDuration)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			Issuer:    tokenIssuer,
+		},
+		UID:         user.Id,
+		AuthVersion: user.AuthVersion,
+	})
 	return token.SignedString([]byte(app.Setting.AuthSecret))
 }
 
 // 还原jwt
 func RestoreToken(ctx *macaron.Context) error {
+	delete(ctx.Data, "uid")
+	delete(ctx.Data, "username")
+	delete(ctx.Data, "is_admin")
 	authToken := ctx.Req.Header.Get("Auth-Token")
 	if authToken == "" {
 		return nil
 	}
-	token, err := jwt.Parse(authToken, func(*jwt.Token) (interface{}, error) {
+	if app.Setting.AuthSecret == "" {
+		return errors.New("missing JWT signing configuration")
+	}
+	claims := new(sessionClaims)
+	token, err := jwt.ParseWithClaims(authToken, claims, func(*jwt.Token) (interface{}, error) {
 		return []byte(app.Setting.AuthSecret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithIssuer(tokenIssuer))
 	if err != nil {
 		return err
 	}
-
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return errors.New("invalid claims")
+	if !token.Valid || claims.UID <= 0 || claims.AuthVersion == "" {
+		return errors.New("invalid account session claims")
 	}
-	ctx.Data["uid"] = int(claims["uid"].(float64))
-	ctx.Data["username"] = claims["username"]
-	ctx.Data["is_admin"] = int(claims["is_admin"].(float64))
 
+	account := new(models.User)
+	if err := account.Find(claims.UID); err != nil {
+		return err
+	}
+	if account.Id != claims.UID || account.Status != models.Enabled || account.AuthVersion != claims.AuthVersion {
+		return errors.New("account session revoked")
+	}
+	ctx.Data["uid"] = account.Id
+	ctx.Data["username"] = account.Name
+	ctx.Data["is_admin"] = int(account.IsAdmin)
 	return nil
 }

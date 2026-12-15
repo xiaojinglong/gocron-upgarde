@@ -1,8 +1,4 @@
 <template>
-  <el-container>
-    <system-sidebar></system-sidebar>
-    <el-main>
-      <notification-tab></notification-tab>
       <el-form ref="form" :model="form" :rules="formRules" label-width="180px" style="width: 700px;">
         <el-form-item label="Slack Webhook URL" prop="url">
           <el-input v-model="form.url"></el-input>
@@ -12,7 +8,6 @@
             type="textarea"
             :rows="8"
             placeholder=""
-            size="medium"
             v-model="form.template">
           </el-input>
         </el-form-item>
@@ -32,24 +27,21 @@
       </el-form>
       <el-dialog
         title=""
-        :visible.sync="dialogVisible"
+         v-model="dialogVisible"
+         @open-auto-focus="$refs.channel?.focus()"
         width="30%">
         <el-form :model="form">
           <el-form-item label="Channel名称" >
-            <el-input v-model.trim="channel" v-focus></el-input>
+             <el-input ref="channel" v-model.trim="channel"></el-input>
           </el-form-item>
           <el-form-item>
             <el-button type="primary" @click="saveChannel">确 定</el-button>
           </el-form-item>
         </el-form>
       </el-dialog>
-    </el-main>
-  </el-container>
 </template>
 
 <script>
-import systemSidebar from '../sidebar'
-import notificationTab from './tab'
 import notificationService from '../../../api/notification'
 export default {
   name: 'notification-slack',
@@ -72,7 +64,6 @@ export default {
       channel: ''
     }
   },
-  components: {notificationTab, systemSidebar},
   created () {
     this.init()
   },

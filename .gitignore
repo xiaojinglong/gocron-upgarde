@@ -34,7 +34,12 @@ profile/*
 /bin
 /web/public/static
 /web/public/index.html
+/web/public/LICENSE.txt
+/web/public/NOTICE.txt
+/web/public/THIRD-PARTY-NOTICES.txt
 /gocron-package
 /gocron-node-package
+/release/
 
 node_modules
+/.local/

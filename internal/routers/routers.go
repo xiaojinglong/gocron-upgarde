@@ -1,6 +1,9 @@
 package routers
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log"
 	"net/http"
@@ -14,6 +17,8 @@ import (
 	"github.com/ouqiang/gocron/internal/modules/app"
 	"github.com/ouqiang/gocron/internal/modules/logger"
 	"github.com/ouqiang/gocron/internal/modules/utils"
+	"github.com/ouqiang/gocron/internal/routers/audit"
+	"github.com/ouqiang/gocron/internal/routers/dashboard"
 	"github.com/ouqiang/gocron/internal/routers/host"
 	"github.com/ouqiang/gocron/internal/routers/install"
 	"github.com/ouqiang/gocron/internal/routers/loginlog"
@@ -55,6 +60,7 @@ func Register(m *macaron.Macaron) {
 			return
 		}
 
+		ctx.Resp.Header().Add("Link", `</public/LICENSE.txt>; rel="license", </public/NOTICE.txt>; rel="author", </public/THIRD-PARTY-NOTICES.txt>; rel="license"`)
 		io.Copy(ctx.Resp, file)
 
 	})
@@ -63,73 +69,82 @@ func Register(m *macaron.Macaron) {
 		m.Post("/store", binding.Bind(install.InstallForm{}), install.Store)
 		m.Get("/status", func(ctx *macaron.Context) string {
 			jsonResp := utils.JsonResponse{}
-			return jsonResp.Success("", app.Installed)
+			return jsonResp.Success("", app.Installed.Load())
 		})
 	})
 
 	// 用户
 	m.Group("/user", func() {
 		m.Get("", user.Index)
+		m.Handle(http.MethodGet, "/captcha", []macaron.Handler{user.LoginCaptcha})
 		m.Get("/:id", user.Detail)
-		m.Post("/store", binding.Bind(user.UserForm{}), user.Store)
-		m.Post("/remove/:id", user.Remove)
+		m.Post("/store", audit.Record("save", "user", audit.BoundID(func(f user.UserForm) int64 { return int64(f.Id) })), binding.Bind(user.UserForm{}), user.Store)
+		m.Post("/remove/:id", audit.Record("delete", "user", audit.PathID), user.Remove)
 		m.Post("/login", user.ValidateLogin)
-		m.Post("/enable/:id", user.Enable)
-		m.Post("/disable/:id", user.Disable)
-		m.Post("/editMyPassword", user.UpdateMyPassword)
-		m.Post("/editPassword/:id", user.UpdatePassword)
+		m.Post("/enable/:id", audit.Record("enable", "user", audit.PathID), user.Enable)
+		m.Post("/disable/:id", audit.Record("disable", "user", audit.PathID), user.Disable)
+		m.Post("/editMyPassword", audit.Record("change_password", "user", audit.SelfID), user.UpdateMyPassword)
+		m.Post("/editPassword/:id", audit.Record("reset_password", "user", audit.PathID), user.UpdatePassword)
 	})
 
 	// 定时任务
 	m.Group("/task", func() {
-		m.Post("/store", binding.Bind(task.TaskForm{}), task.Store)
+		m.Post("/store", audit.Record("save", "task", audit.BoundID(func(f task.TaskForm) int64 { return int64(f.Id) })), binding.Bind(task.TaskForm{}), task.Store)
 		m.Get("/:id", task.Detail)
 		m.Get("", task.Index)
 		m.Get("/log", tasklog.Index)
-		m.Post("/log/clear", tasklog.Clear)
-		m.Post("/log/stop", tasklog.Stop)
-		m.Post("/remove/:id", task.Remove)
-		m.Post("/enable/:id", task.Enable)
-		m.Post("/disable/:id", task.Disable)
-		m.Get("/run/:id", task.Run)
+		m.Post("/log/clear", audit.Record("clear", "task_log", nil), tasklog.Clear)
+		m.Post("/log/stop", audit.Record("stop", "task_log", audit.QueryID), tasklog.Stop)
+		m.Post("/remove/:id", audit.Record("delete", "task", audit.PathID), task.Remove)
+		m.Post("/enable/:id", audit.Record("enable", "task", audit.PathID), task.Enable)
+		m.Post("/disable/:id", audit.Record("disable", "task", audit.PathID), task.Disable)
+		// Preserve the existing GET API, but do not auto-register a mutating HEAD.
+		m.Handle(http.MethodGet, "/run/:id", []macaron.Handler{audit.Record("run", "task", audit.PathID), task.Run})
 	})
 
 	// 主机
 	m.Group("/host", func() {
 		m.Get("/:id", host.Detail)
-		m.Post("/store", binding.Bind(host.HostForm{}), host.Store)
+		m.Post("/store", audit.Record("save", "host", audit.BoundID(func(f host.HostForm) int64 { return int64(f.Id) })), binding.Bind(host.HostForm{}), host.Store)
+		m.Post("/create-bundle", audit.Attachment("create_bundle", "host", host.CreatedBundleID), host.CreateBundle)
+		m.Post("/create-standalone", audit.Attachment("create_standalone", "host", host.CreatedBundleID), host.CreateStandalone)
+		m.Post("/replace-standalone/:id", audit.Attachment("replace_standalone", "host", audit.PathID), host.ReplaceStandalone)
+		m.Post("/end-grace/:id", audit.Record("end_grace", "host", audit.PathID), host.EndGrace)
 		m.Get("", host.Index)
 		m.Get("/all", host.All)
 		m.Get("/ping/:id", host.Ping)
-		m.Post("/remove/:id", host.Remove)
+		m.Post("/rotate-key/:id", audit.Record("rotate_key", "host", audit.PathID), host.RotateKey)
+		m.Post("/remove/:id", audit.Record("delete", "host", audit.PathID), host.Remove)
 	})
 
 	// 管理
 	m.Group("/system", func() {
 		m.Group("/slack", func() {
 			m.Get("", manage.Slack)
-			m.Post("/update", manage.UpdateSlack)
-			m.Post("/channel", manage.CreateSlackChannel)
-			m.Post("/channel/remove/:id", manage.RemoveSlackChannel)
+			m.Post("/update", audit.Record("update", "slack", nil), manage.UpdateSlack)
+			m.Post("/channel", audit.Record("create", "slack_channel", nil), manage.CreateSlackChannel)
+			m.Post("/channel/remove/:id", audit.Record("delete", "slack_channel", audit.PathID), manage.RemoveSlackChannel)
 		})
 		m.Group("/mail", func() {
 			m.Get("", manage.Mail)
-			m.Post("/update", binding.Bind(manage.MailServerForm{}), manage.UpdateMail)
-			m.Post("/user", manage.CreateMailUser)
-			m.Post("/user/remove/:id", manage.RemoveMailUser)
+			m.Post("/update", audit.Record("update", "mail", nil), binding.Bind(manage.MailServerForm{}), manage.UpdateMail)
+			m.Post("/user", audit.Record("create", "mail_recipient", nil), manage.CreateMailUser)
+			m.Post("/user/remove/:id", audit.Record("delete", "mail_recipient", audit.PathID), manage.RemoveMailUser)
 		})
 		m.Group("/webhook", func() {
 			m.Get("", manage.WebHook)
-			m.Post("/update", manage.UpdateWebHook)
+			m.Post("/update", audit.Record("update", "webhook", nil), manage.UpdateWebHook)
 		})
 		m.Get("/login-log", loginlog.Index)
+		m.Get("/dashboard", dashboard.Index)
+		m.Get("/operation-log", dashboard.OperationLog)
 	})
 
 	// API
 	m.Group("/v1", func() {
-		m.Post("/tasklog/remove/:id", tasklog.Remove)
-		m.Post("/task/enable/:id", task.Enable)
-		m.Post("/task/disable/:id", task.Disable)
+		m.Post("/tasklog/remove/:id", audit.Signed("prune", "task_log", nil), tasklog.Remove)
+		m.Post("/task/enable/:id", audit.Signed("enable", "task", audit.PathID), task.Enable)
+		m.Post("/task/disable/:id", audit.Signed("disable", "task", audit.PathID), task.Disable)
 	}, apiAuth)
 
 	// 404错误
@@ -176,7 +191,7 @@ func RegisterMiddleware(m *macaron.Macaron) {
 
 /** 检测应用是否已安装 **/
 func checkAppInstall(ctx *macaron.Context) {
-	if app.Installed {
+	if app.Installed.Load() {
 		return
 	}
 	if strings.HasPrefix(ctx.Req.URL.Path, "/install") || ctx.Req.URL.Path == "/" {
@@ -190,7 +205,7 @@ func checkAppInstall(ctx *macaron.Context) {
 
 // IP验证, 通过反向代理访问gocron，需设置Header X-Real-IP才能获取到客户端真实IP
 func ipAuth(ctx *macaron.Context) {
-	if !app.Installed {
+	if !app.Installed.Load() {
 		return
 	}
 	allowIpsStr := app.Setting.AllowIps
@@ -212,7 +227,10 @@ func ipAuth(ctx *macaron.Context) {
 
 // 用户认证
 func userAuth(ctx *macaron.Context) {
-	if !app.Installed {
+	if !app.Installed.Load() {
+		return
+	}
+	if isCaptchaRequest(ctx) {
 		return
 	}
 	user.RestoreToken(ctx)
@@ -237,7 +255,10 @@ func userAuth(ctx *macaron.Context) {
 
 // URL权限验证
 func urlAuth(ctx *macaron.Context) {
-	if !app.Installed {
+	if !app.Installed.Load() {
+		return
+	}
+	if isCaptchaRequest(ctx) {
 		return
 	}
 	if user.IsAdmin(ctx) {
@@ -270,17 +291,22 @@ func urlAuth(ctx *macaron.Context) {
 	ctx.Write([]byte(data))
 }
 
+func isCaptchaRequest(ctx *macaron.Context) bool {
+	return ctx.Req.Method == http.MethodGet && ctx.Req.URL.Path == "/user/captcha"
+}
+
 /** API接口签名验证 **/
 func apiAuth(ctx *macaron.Context) {
-	if !app.Installed {
+	if !app.Installed.Load() {
 		return
 	}
+	json := utils.JsonResponse{}
 	if !app.Setting.ApiSignEnable {
+		ctx.Write([]byte(json.Failure(utils.UnauthorizedError, "API 已禁用")))
 		return
 	}
 	apiKey := strings.TrimSpace(app.Setting.ApiKey)
 	apiSecret := strings.TrimSpace(app.Setting.ApiSecret)
-	json := utils.JsonResponse{}
 	if apiKey == "" || apiSecret == "" {
 		msg := json.CommonFailure("使用API前, 请先配置密钥")
 		ctx.Write([]byte(msg))
@@ -293,7 +319,7 @@ func apiAuth(ctx *macaron.Context) {
 		ctx.Write([]byte(msg))
 		return
 	}
-	if time < (currentTimestamp - 1800) {
+	if time < currentTimestamp-300 || time > currentTimestamp+30 {
 		msg := json.CommonFailure("time无效")
 		ctx.Write([]byte(msg))
 		return
@@ -304,9 +330,10 @@ func apiAuth(ctx *macaron.Context) {
 		ctx.Write([]byte(msg))
 		return
 	}
-	raw := apiKey + strconv.FormatInt(time, 10) + strings.TrimSpace(ctx.Req.URL.Path) + apiSecret
-	realSign := utils.Md5(raw)
-	if sign != realSign {
+	mac := hmac.New(sha256.New, []byte(apiSecret))
+	io.WriteString(mac, strings.Join([]string{apiKey, strconv.FormatInt(time, 10), ctx.Req.Method, ctx.Req.URL.Path}, "\n"))
+	signature, err := hex.DecodeString(sign)
+	if err != nil || !hmac.Equal(signature, mac.Sum(nil)) {
 		msg := json.CommonFailure("签名验证失败")
 		ctx.Write([]byte(msg))
 		return

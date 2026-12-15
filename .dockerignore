@@ -1,2 +1,15 @@
 .git
 web/vue/node_modules
+web/vue/dist
+.local
+release
+bin
+web/public/static
+web/public/index.html
+web/public/LICENSE.txt
+web/public/NOTICE.txt
+web/public/THIRD-PARTY-NOTICES.txt
+**/log
+**/conf
+**/*.key
+**/*.pem

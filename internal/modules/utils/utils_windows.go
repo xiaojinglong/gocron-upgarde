@@ -1,43 +1,37 @@
+//go:build windows
 // +build windows
 
 package utils
 
 import (
-	"errors"
+	"context"
 	"os/exec"
 	"strconv"
 	"syscall"
-
-	"golang.org/x/net/context"
+	"time"
 )
-
-type Result struct {
-	output string
-	err    error
-}
 
 // 执行shell命令，可设置执行超时时间
 func ExecShell(ctx context.Context, command string) (string, error) {
-	cmd := exec.Command("cmd", "/C", command)
+	cmd := exec.CommandContext(ctx, "cmd", "/C", command)
 	// 隐藏cmd窗口
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow: true,
 	}
-	var resultChan chan Result = make(chan Result)
-	go func() {
-		output, err := cmd.CombinedOutput()
-		resultChan <- Result{string(output), err}
-	}()
-	select {
-	case <-ctx.Done():
-		if cmd.Process.Pid > 0 {
-			exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
-			cmd.Process.Kill()
+	cmd.Cancel = func() error {
+		killCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(killCtx, "taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
+			return cmd.Process.Kill()
 		}
-		return "", errors.New("timeout killed")
-	case result := <-resultChan:
-		return ConvertEncoding(result.output), result.err
+		return nil
 	}
+	cmd.WaitDelay = 2 * time.Second
+	output, err := cmd.CombinedOutput()
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return ConvertEncoding(string(output)), err
 }
 
 func ConvertEncoding(outputGBK string) string {
