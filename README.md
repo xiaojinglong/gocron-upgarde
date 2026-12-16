@@ -24,6 +24,7 @@ docker run -d --name gocron --restart unless-stopped -p 127.0.0.1:5920:5920 -v g
 - [Linux AMD64 完整原生包](docs/install-native-full.md)：不使用 Docker，也不在服务器上安装 Go；解压后启动调度器，在后台离线生成节点程序。
 - [轻量压缩包或源码构建](docs/install-native.md)：不需要包内编译器或需要二次开发时使用。
 - [发行物及校验文件](https://github.com/xiaojinglong/gocron-upgarde/releases/tag/v1.5.3) · [单机容器验收记录](docs/docker-run-verification.md)。
+- [v1.5.3-stable 上线验收记录](docs/v1.5.3-stable-verification.md)：固定镜像、停机边界、备份恢复、权限与通知渠道检查。
 
 ### 接入 MySQL 5.7
 
