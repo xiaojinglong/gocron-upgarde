@@ -30,11 +30,13 @@ jobs:
           persist-credentials: false
       - name: Validate release inputs
         run: |
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || exit 1
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-stable)?$ ]] || exit 1
       - name: Test Go and build Linux AMD64 scheduler
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src golang:1.27-alpine sh -ec 'go test -mod=readonly -count=1 ./... && go vet -mod=readonly ./...'
-          docker build --platform linux/amd64 --target scheduler --build-arg "APP_VERSION=${VERSION#v}" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t gocron-run:verify .
+          APP_VERSION="${VERSION#v}"
+          APP_VERSION="${APP_VERSION%-stable}"
+          docker build --platform linux/amd64 --target scheduler --build-arg "APP_VERSION=${APP_VERSION}" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t gocron-run:verify .
       - name: Verify fresh database, restart, recreation and identity protection
         run: |
           for db in mysql57 mysql84 postgres; do
